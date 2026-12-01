@@ -39,14 +39,17 @@ Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/bui
 
 Create `.env` based on `.env.example` and configure:
 
-- `BITRIX_WEBHOOK_URL` - Bitrix webhook URL.
+- `BITRIX_WEBHOOK_URL` - Bitrix webhook URL (contact feedback form only; insurance applications do not use it).
 - `SMTP_HOST` - SMTP host.
-- `SMTP_PORT` - SMTP port (usually `465` for SSL or `587` for STARTTLS/non-SSL connection).
-- `SMTP_SECURE` - `true` for SSL SMTP connection, `false` for plain SMTP.
+- `SMTP_PORT` - SMTP port (usually `465` for implicit TLS).
+- `SMTP_SECURE` - `true` for implicit TLS; use this for production. Plain SMTP is supported for local testing.
 - `SMTP_USER` - SMTP login.
 - `SMTP_PASS` - SMTP password.
 - `SMTP_FROM` - From email address.
-- `DEAL_REPORT_EMAIL_TO` - email address to receive per-deal full reports.
+
+Insurance applications are delivered to `europolis@greencard.agency` in one email with all uploaded vehicle registration documents attached (up to 10 MB per file and 20 MB per application). The application is acknowledged only after the SMTP server accepts the complete message. The former `DEAL_REPORT_EMAIL_TO` variable is no longer used.
+
+Run `node scripts/test-lead-email.mjs` with Node.js 24 to verify the application flow against a local test SMTP server without sending real email.
 
 ## SEO landing pages and locale indexation
 
