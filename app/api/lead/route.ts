@@ -7,15 +7,13 @@ import tls from "node:tls";
 
 export const runtime = "nodejs";
 
-const BITRIX_WEBHOOK = process.env.BITRIX_WEBHOOK_URL;
-
 const SMTP_HOST = process.env.SMTP_HOST;
 const SMTP_PORT = Number(process.env.SMTP_PORT || "465");
 const SMTP_SECURE = (process.env.SMTP_SECURE || "true").toLowerCase() === "true";
 const SMTP_USER = process.env.SMTP_USER;
 const SMTP_PASS = process.env.SMTP_PASS;
 const SMTP_FROM = process.env.SMTP_FROM;
-const DEAL_REPORT_EMAIL_TO = process.env.DEAL_REPORT_EMAIL_TO;
+const APPLICATION_EMAIL_TO = "europolis@greencard.agency";
 
 type VehicleInput = {
   countryFrom: string;
@@ -36,37 +34,7 @@ type VehicleInput = {
 
 type VehicleStringField = Exclude<keyof VehicleInput, "docs">;
 const vehicleStringFields: VehicleStringField[] = ["countryFrom","vehicleType","period","startDate","plate","vin","brend","year","engineType","engineCapacity","vehiclePower","powerUnit","comment"];
-const engineTypeMap: Record<string, string> = { petrol: "133", diesel: "135", Gas: "137", Gasoline: "139", Hybrid: "141", electric: "143" };
-const powerUnitMap: Record<string, string> = { kw: "145", ph: "147" };
 function isVehicleStringField(field: string): field is VehicleStringField { return vehicleStringFields.includes(field as VehicleStringField); }
-
-const langToComm: Record<string, string> = {
-  be: "3935", // Белорусский
-  ru: "3937", // Русский
-  uk: "3939", // Украинский
-
-  ka: "3941", // Грузинский
-  hy: "3943", // Армянский
-  kk: "3945", // Казахский
-  uz: "3947", // Узбекский
-  kg: "3949", // Кыргызский
-  az: "3951", // Азербайджанский
-
-  en: "3953", // Английский
-  pl: "3955", // Польский
-  tr: "3957", // Турецкий
-
-  ar: "4761",  // Арабский
-  ckb: "4763", // Центральнокурдский (сорани)
-  kmr: "4765", // Севернокурдский (курманджи)
-
-  ro: "4767", // Румынский
-  sr: "4769", // Сербский
-  sq: "4771", // Албанский
-  fa: "4773", // Персидский
-  he: "4775", // Иврит
-  mn: "4777", // Монгольский
-};
 
 const countryMap: Record<string, string> = {
   AM: "529",
@@ -118,11 +86,9 @@ const countryMap: Record<string, string> = {
   OTHER: "411",
 };
 
-const vehicleTypeMap: Record<string, string> = { car: "127", trailer: "129", bus: "131", moto: "217", special: "457", truck: "453" };
 const periodMap: Record<string, string> = { "30": "115", "60": "287", "90": "117", "180": "119", "365": "121" };
 
 class LeadValidationError extends Error { constructor(message: string) { super(message); this.name = "LeadValidationError"; } }
-class BitrixIntegrationError extends Error { constructor(message: string) { super(message); this.name = "BitrixIntegrationError"; } }
 const multilateralAgreementCountries = new Set([
   "AD", "AT", "BE", "BA", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE",
   "GR", "HU", "IS", "IE", "IT", "LV", "LI", "LT", "LU", "MT", "ME", "NL", "NO",
@@ -132,8 +98,7 @@ const platePattern = /^[A-PR-Z0-9-]{4,9}$/;
 
 function mapPeriod(value: string): string { const bitrixValue = periodMap[value]; if (!bitrixValue) throw new LeadValidationError(`Unsupported insurance period: ${value}`); return bitrixValue; }
 
-type BitrixResponse = { result?: unknown; error?: string; error_description?: string };
-type LeadRouteStage = "form_parse" | "contact_lookup" | "contact_upsert" | "company_upsert" | "deal_upsert" | "smtp_report";
+type LeadRouteStage = "form_parse" | "smtp_report";
 type LogLevel = "INFO" | "ERROR";
 
 const LOG_DIR = path.join(process.cwd(), "logs");
@@ -205,13 +170,12 @@ async function safeWriteLeadLog(level: LogLevel, message: string, meta?: Record<
 }
 
 
-async function bx(method: string, payload: unknown): Promise<unknown> { if (!BITRIX_WEBHOOK) throw new BitrixIntegrationError("Bitrix integration is not configured"); const res = await fetch(`${BITRIX_WEBHOOK}/${method}.json`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), cache: "no-store" }); const data = (await res.json()) as BitrixResponse; if (!res.ok || data.error) throw new BitrixIntegrationError(data.error || "Bitrix error"); return data.result; }
 function toString(v: FormDataEntryValue | null): string { return typeof v === "string" ? v.trim() : ""; }
 async function fileToBase64(file: File): Promise<string> { return Buffer.from(await file.arrayBuffer()).toString("base64"); }
-function normalizeBitrixFileName(originalName: string): string {
+function normalizeAttachmentFileName(originalName: string): string {
   const trimmed = originalName.trim();
   const dotIndex = trimmed.lastIndexOf(".");
-  const ext = dotIndex > 0 ? trimmed.slice(dotIndex).toLowerCase() : "";
+  const ext = dotIndex > 0 ? trimmed.slice(dotIndex).toLowerCase().replace(/[^.a-z0-9]/g, "").slice(0, 12) : "";
   const base = dotIndex > 0 ? trimmed.slice(0, dotIndex) : trimmed;
   const safeBase = base
     .normalize("NFKD")
@@ -314,72 +278,70 @@ function parseAttribution(form: FormData, fallbackLang: string): AttributionData
   return attribution;
 }
 
-function appendAttributionComment(comment: string, attribution: AttributionData): string {
-  const rows = attributionFields
-    .map((field) => [field, attribution[field]] as const)
-    .filter(([, value]) => Boolean(value))
-    .map(([field, value]) => `${field}: ${value}`);
-
-  if (rows.length === 0) return comment;
-
-  const attributionBlock = ["--- Attribution ---", ...rows].join("\n");
-  return [comment, attributionBlock].filter(Boolean).join("\n\n").slice(0, 3000);
-}
-
-type BitrixFileValue = { fileData: [string, string] };
-function getIdFromFirstItem(value: unknown): number | null { if (!Array.isArray(value)) return null; const first = value[0]; if (!first || typeof first !== "object") return null; const id = (first as { ID?: unknown }).ID; const parsed = Number(id); return Number.isFinite(parsed) && parsed > 0 ? parsed : null; }
-function getCreatedId(value: unknown): number { const parsed = Number(value); if (!Number.isFinite(parsed) || parsed <= 0) throw new Error("Bitrix returned invalid ID"); return parsed; }
-
-function getContactIdFromDuplicateResult(value: unknown): number | null {
-  if (!value || typeof value !== "object") return null;
-  const contactIds = (value as { CONTACT?: unknown }).CONTACT;
-  if (!Array.isArray(contactIds) || contactIds.length === 0) return null;
-  const parsed = Number(contactIds[0]);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
 const escapeHtml = (value: string): string => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const formatValue = (value: string) => (value ? escapeHtml(value) : "<span style=\"color:#999;\">не заполнено</span>");
 
-function buildDealEmailHtml(input: {dealId:number; contactId:number; companyId:number; lang:string; firstName:string; lastName:string; phone:string; email:string; isCompany:boolean; birthDate:string; address:string; policyholderPass:string; companyInn:string; ceoFullName:string; ceoTitle:string; vehicle:VehicleInput;}) {
+function buildVehicleEmailSection(input: {traceId:string; attribution:AttributionData; lang:string; firstName:string; lastName:string; phone:string; email:string; isCompany:boolean; birthDate:string; address:string; policyholderPass:string; companyInn:string; ceoFullName:string; ceoTitle:string; vehicle:VehicleInput;}) {
   const { vehicle } = input;
   const rows = [
-    ["Сделка ID", String(input.dealId)], ["Контакт ID", String(input.contactId)], ["Компания ID", String(input.companyId)], ["Язык", input.lang], ["Имя", input.firstName], ["Фамилия", input.lastName], ["Телефон", input.phone], ["Email", input.email], ["Юр. лицо", input.isCompany ? "Да" : "Нет"], ["Дата рождения", input.birthDate], ["Адрес", input.address], ["Паспорт", input.policyholderPass], ["ИНН", input.companyInn], ["ФИО директора", input.ceoFullName], ["Должность директора", input.ceoTitle], ["Страна", vehicle.countryFrom], ["Тип ТС", vehicle.vehicleType], ["Период", vehicle.period], ["Дата старта", vehicle.startDate], ["Номер", vehicle.plate], ["VIN", vehicle.vin], ["Бренд", vehicle.brend], ["Год", vehicle.year], ["Тип двигателя", vehicle.engineType], ["Объем", vehicle.engineCapacity], ["Мощность", vehicle.vehiclePower], ["Ед. мощности", vehicle.powerUnit], ["Комментарий", vehicle.comment], ["Кол-во документов", String(vehicle.docs.length)],
+    ["Номер заявки", input.traceId], ["Язык", input.lang], ["Имя", input.firstName], ["Фамилия", input.lastName], ["Телефон", input.phone], ["Email", input.email], ["Юр. лицо", input.isCompany ? "Да" : "Нет"], ["Дата рождения", input.birthDate], ["Адрес", input.address], ["Паспорт", input.policyholderPass], ["ИНН", input.companyInn], ["ФИО директора", input.ceoFullName], ["Должность директора", input.ceoTitle], ["Страна", vehicle.countryFrom], ["Тип ТС", vehicle.vehicleType], ["Период", vehicle.period], ["Дата старта", vehicle.startDate], ["Номер", vehicle.plate], ["VIN", vehicle.vin], ["Бренд", vehicle.brend], ["Год", vehicle.year], ["Тип двигателя", vehicle.engineType], ["Объем", vehicle.engineCapacity], ["Мощность", vehicle.vehiclePower], ["Ед. мощности", vehicle.powerUnit], ["Комментарий", vehicle.comment], ["Кол-во документов", String(vehicle.docs.length)], ...Object.entries(input.attribution),
   ];
   const rowsHtml = rows.map(([k,v])=>`<tr><td style="padding:8px;border:1px solid #ddd;background:#f8f8f8;"><strong>${escapeHtml(k)}</strong></td><td style="padding:8px;border:1px solid #ddd;">${formatValue(v)}</td></tr>`).join("");
-  return `<!doctype html><html><body><table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;background:#f4f4f4;margin:0;padding:0;"><tr><td align="center" style="padding:24px 12px;"><table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background:#ffffff;"><tr><td style="padding:20px;font-family:Arial,Helvetica,sans-serif;color:#333333;"><table width="100%"><tr><td align="center" style="padding-bottom:20px;"><img src="https://cdn.bitrix24.pl/b25731489/landing/36b/36bc0c68a9ad7f4480dba149cf24ea46/Screenshot_20230607_232655_Firefox_1x.png" width="150" alt="Green Card Agency"></td></tr></table><div style="font-size:20px;line-height:26px;color:green;font-weight:bold;margin-bottom:15px;">Новая сделка создана</div><div style="font-size:15px;line-height:22px;margin-bottom:20px;">Ниже полная информация по сделке и заполненным данным:</div><table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:14px;">${rowsHtml}</table></td></tr></table></td></tr></table></body></html>`;
+  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:14px;">${rowsHtml}</table>`;
 }
 
-async function sendSmtpMail({to,subject,html}:{to:string;subject:string;html:string}) {
+function wrapBase64(value: string): string {
+  return value.match(/.{1,76}/g)?.join("\r\n") || "";
+}
+
+async function sendSmtpMail({to,subject,html,attachments}:{to:string;subject:string;html:string;attachments:{name:string;file:File}[]}) {
   if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS || !SMTP_FROM) throw new Error("SMTP settings are not configured");
   const crlf = "\r\n";
-  const text = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
   const boundary = `----=_Part_${randomUUID()}`;
-  const message = [`From: ${SMTP_FROM}`,`To: ${to}`,`Subject: =?UTF-8?B?${Buffer.from(subject).toString("base64")}?=`,`MIME-Version: 1.0`,`Content-Type: multipart/alternative; boundary="${boundary}"`,"",`--${boundary}`,"Content-Type: text/plain; charset=UTF-8","Content-Transfer-Encoding: base64","",Buffer.from(text).toString("base64"),`--${boundary}`,"Content-Type: text/html; charset=UTF-8","Content-Transfer-Encoding: base64","",Buffer.from(html).toString("base64"),`--${boundary}--`,""].join(crlf);
+  const messageParts = [
+    `From: ${SMTP_FROM}`, `To: ${to}`,
+    `Subject: =?UTF-8?B?${Buffer.from(subject).toString("base64")}?=`,
+    "MIME-Version: 1.0", `Content-Type: multipart/mixed; boundary="${boundary}"`, "",
+    `--${boundary}`, "Content-Type: text/html; charset=UTF-8",
+    "Content-Transfer-Encoding: base64", "", wrapBase64(Buffer.from(html).toString("base64")),
+  ];
+  for (const {name, file} of attachments) {
+    messageParts.push(
+      `--${boundary}`, "Content-Type: application/octet-stream",
+      `Content-Disposition: attachment; filename="${name}"`,
+      "Content-Transfer-Encoding: base64", "", wrapBase64(await fileToBase64(file)),
+    );
+  }
+  messageParts.push(`--${boundary}--`, "");
+  const message = messageParts.join(crlf);
+  const from = SMTP_FROM.match(/<([^<>]+)>\s*$/)?.[1] || SMTP_FROM;
 
   await new Promise<void>((resolve,reject)=>{
     let buf = "";
-    const socket = SMTP_SECURE ? tls.connect(SMTP_PORT, SMTP_HOST) : net.createConnection(SMTP_PORT, SMTP_HOST);
+    const socket = SMTP_SECURE ? tls.connect({port: SMTP_PORT, host: SMTP_HOST, servername: SMTP_HOST}) : net.createConnection(SMTP_PORT, SMTP_HOST);
+    const fail = (error: Error) => { socket.destroy(); reject(error); };
     const send = (cmd:string) => socket.write(`${cmd}${crlf}`);
     const wait = (code:string, next:()=>void) => {
       const handler = (chunk: Buffer) => {
         buf += chunk.toString("utf8");
-        const lines = buf.split(crlf).filter(Boolean);
-        const last = lines[lines.length - 1];
-        if (last?.startsWith(code)) {
+        const lines = buf.split(crlf);
+        buf = lines.pop() || "";
+        for (const line of lines) {
+          if (!/^\d{3} /.test(line)) continue;
           socket.off("data", handler);
-          buf = "";
-          next();
-        } else if (/^[45]\d\d/.test(last || "")) {
-          socket.off("data", handler);
-          reject(new Error(`SMTP error: ${last}`));
+          if (line.startsWith(code + " ")) next();
+          else fail(new Error("SMTP rejected command: " + line.slice(0,3)));
+          return;
         }
       };
       socket.on("data", handler);
     };
 
-    socket.on("error", reject);
+    socket.setTimeout(30000, () => fail(new Error("SMTP timeout")));
+    socket.on("error", fail);
+    socket.on("close", () => reject(new Error("SMTP connection closed")));
     wait("220", () => {
-      send(`EHLO localhost`);
+      send("EHLO localhost");
       wait("250", () => {
         send("AUTH LOGIN");
         wait("334", () => {
@@ -387,13 +349,13 @@ async function sendSmtpMail({to,subject,html}:{to:string;subject:string;html:str
           wait("334", () => {
             send(Buffer.from(SMTP_PASS).toString("base64"));
             wait("235", () => {
-              send(`MAIL FROM:<${SMTP_FROM}>`);
+              send(`MAIL FROM:<${from}>`);
               wait("250", () => {
                 send(`RCPT TO:<${to}>`);
                 wait("250", () => {
                   send("DATA");
                   wait("354", () => {
-                    socket.write(`${message}${crlf}.${crlf}`);
+                    socket.write(`${message}.${crlf}`);
                     wait("250", () => { send("QUIT"); socket.end(); resolve(); });
                   });
                 });
@@ -406,40 +368,38 @@ async function sendSmtpMail({to,subject,html}:{to:string;subject:string;html:str
   });
 }
 
-
 export async function POST(req: Request) {
   const traceId = randomUUID();
   let stage: LeadRouteStage = "form_parse";
   let vehicleCount = 0;
 
-  try { const form = await req.formData(); const lang = toString(form.get("lang")) || "en"; const firstName = toString(form.get("contact_firstNameLat")); const lastName = toString(form.get("contact_lastNameLat")); const phone = toString(form.get("contact_phone")); const email = toString(form.get("contact_email")).toLowerCase(); const isCompany = form.get("policyholder_isCompany") === "on"; const birthDate = toString(form.get("policyholder_birthDate")); const address = toString(form.get("policyholder_address")); const policyholderPass = toString(form.get("policyholder_pass")); const companyInn = toString(form.get("company_inn")); const attribution = parseAttribution(form, lang); const ceoFullName = toString(form.get("company_ceo_fullName")); const ceoTitle = toString(form.get("company_ceo_title")); const vehiclesByIdx: Record<string, VehicleInput> = {}; for (const [key, value] of form.entries()) { const match = key.match(/^vehicles\[(\d+)\]\[(\w+)\]$/); if (!match) continue; const [, idx, field] = match; vehiclesByIdx[idx] ||= { countryFrom: "", vehicleType: "", period: "", startDate: "", plate: "", vin: "", brend: "", year: "", engineType: "", engineCapacity: "", vehiclePower: "", powerUnit: "", comment: "", docs: [] }; if (field === "docs" && value instanceof File) { vehiclesByIdx[idx].docs.push(value); } else if (typeof value === "string" && isVehicleStringField(field)) { vehiclesByIdx[idx][field] = value.trim(); } } const vehicles = Object.keys(vehiclesByIdx).sort((a,b)=>Number(a)-Number(b)).map((key)=>vehiclesByIdx[key]).filter((vehicle)=>vehicle.plate || vehicle.docs.length > 0); vehicleCount = vehicles.length; if (!email || !phone || vehicles.length === 0) throw new LeadValidationError("Missing required fields"); for (const vehicle of vehicles) { mapPeriod(vehicle.period); if (!countryMap[vehicle.countryFrom]) throw new LeadValidationError("Unsupported vehicle registration country"); if (multilateralAgreementCountries.has(vehicle.countryFrom)) throw new LeadValidationError("Frontier insurance is not available for the selected vehicle registration country"); if (!platePattern.test(vehicle.plate)) throw new LeadValidationError("Vehicle registration plate must contain 4 to 9 permitted characters and must not contain Q"); } stage = "contact_lookup"; const duplicateResult = await bx("crm.duplicate.findbycomm", { type: "EMAIL", values: [email] }); stage = "contact_upsert"; const contactFields = { NAME: firstName, LAST_NAME: lastName, PHONE: phone ? [{ VALUE: phone, VALUE_TYPE: "WORK" }] : [], EMAIL: email ? [{ VALUE: email, VALUE_TYPE: "WORK" }] : [], UF_CRM_1753957395750: langToComm[lang] || "3953", UF_CRM_CONTACT_1686145698592: policyholderPass, ...(isCompany ? {} : { BIRTHDATE: birthDate, ADDRESS: address }) }; const existingContactId = getContactIdFromDuplicateResult(duplicateResult); let contactId: number; if (existingContactId) { contactId = existingContactId; await bx("crm.contact.update", { id: contactId, fields: contactFields }); } else { contactId = getCreatedId(await bx("crm.contact.add", { fields: contactFields })); } let companyId = 1817; if (isCompany) { stage = "company_upsert"; const companyList = await bx("crm.company.list", { filter: { UF_CRM_COMPANY_1692911328252: companyInn }, select: ["ID"], start: -1 }); const companyFields = { TITLE: companyInn ? `Company ${companyInn}` : `Company ${lastName} ${firstName}`.trim(), UF_CRM_COMPANY_1692911328252: companyInn, UF_CRM_1709019759168: ceoFullName, UF_CRM_1709019814756: ceoTitle }; const existingCompanyId = getIdFromFirstItem(companyList); if (existingCompanyId) { companyId = existingCompanyId; await bx("crm.company.update", { id: companyId, fields: companyFields }); } else { companyId = getCreatedId(await bx("crm.company.add", { fields: companyFields })); } } let hasFileProcessingIssue = false; for (const vehicle of vehicles) { const docs: BitrixFileValue[] = []; for (const file of vehicle.docs) { const normalizedName = `${Date.now()}_${normalizeBitrixFileName(file.name)}`; docs.push({ fileData: [normalizedName, await fileToBase64(file)] }); } const dealFields = { TITLE: `Lead ${lastName} ${firstName} ${vehicle.plate}`.trim(), CONTACT_ID: contactId, COMPANY_ID: companyId, UF_CRM_1686152306664: countryMap[vehicle.countryFrom] || "411", UF_CRM_1686152567597: vehicleTypeMap[vehicle.vehicleType] || "127", UF_CRM_1686152209741: mapPeriod(vehicle.period), UF_CRM_1686152149204: vehicle.startDate, UF_CRM_1686152485641: vehicle.plate, UF_CRM_1686152659867: vehicle.vin, UF_CRM_1686152515152: vehicle.brend, UF_CRM_1686152614718: vehicle.year ? Number(vehicle.year) : "", UF_CRM_1686152745455: engineTypeMap[vehicle.engineType] || "", UF_CRM_1686152831791: vehicle.engineCapacity ? Number(vehicle.engineCapacity) : "", UF_CRM_1686152861297: vehicle.vehiclePower ? Number(vehicle.vehiclePower) : "", UF_CRM_1686152902186: powerUnitMap[vehicle.powerUnit] || "", COMMENTS: appendAttributionComment(vehicle.comment, attribution), UF_CRM_1693578066803: "401", UF_CRM_1686682902533: "813", UF_CRM_1690539097: "425", UF_CRM_1700656576088: "", UF_CRM_1686683031442: "231", ...(docs.length > 0 ? { UF_CRM_1686154280439: docs } : {}) }; stage = "deal_upsert"; await safeWriteLeadLog("INFO", "Attempting Bitrix deal add", { traceId, docsCount: docs.length }); let dealId: number; try { dealId = getCreatedId(await bx("crm.deal.add", { fields: dealFields })); } catch (error) { const reason = error instanceof Error ? error.message : "Unknown error"; if (docs.length > 0) { await safeWriteLeadLog("ERROR", "Bitrix rejected files during deal add", { traceId, docsCount: docs.length, error: reason }); const fallbackDealFields = { ...dealFields }; delete (fallbackDealFields as Record<string, unknown>).UF_CRM_1686154280439; dealId = getCreatedId(await bx("crm.deal.add", { fields: fallbackDealFields })); hasFileProcessingIssue = true; } else { throw error; } }
-
-
-
-      if (DEAL_REPORT_EMAIL_TO) {
-        stage = "smtp_report";
-        const html = buildDealEmailHtml({ dealId, contactId, companyId, lang, firstName, lastName, phone, email, isCompany, birthDate, address, policyholderPass, companyInn, ceoFullName, ceoTitle, vehicle });
-        try {
-          await sendSmtpMail({ to: DEAL_REPORT_EMAIL_TO, subject: `Сделка #${dealId}: ${lastName} ${firstName}`.trim(), html });
-        } catch (smtpError) {
-          console.error("SMTP send failed:", smtpError);
-          await safeWriteLeadLog("ERROR", "SMTP send failed", {
-            traceId,
-            stage,
-            error: toErrorMessage(smtpError),
-          });
+  try { const form = await req.formData(); const lang = toString(form.get("lang")) || "en"; const firstName = toString(form.get("contact_firstNameLat")); const lastName = toString(form.get("contact_lastNameLat")); const phone = toString(form.get("contact_phone")); const email = toString(form.get("contact_email")).toLowerCase(); const isCompany = form.get("policyholder_isCompany") === "on"; const birthDate = toString(form.get("policyholder_birthDate")); const address = toString(form.get("policyholder_address")); const policyholderPass = toString(form.get("policyholder_pass")); const companyInn = toString(form.get("company_inn")); const attribution = parseAttribution(form, lang); const ceoFullName = toString(form.get("company_ceo_fullName")); const ceoTitle = toString(form.get("company_ceo_title")); const vehiclesByIdx: Record<string, VehicleInput> = {}; for (const [key, value] of form.entries()) { const match = key.match(/^vehicles\[(\d+)\]\[(\w+)\]$/); if (!match) continue; const [, idx, field] = match; vehiclesByIdx[idx] ||= { countryFrom: "", vehicleType: "", period: "", startDate: "", plate: "", vin: "", brend: "", year: "", engineType: "", engineCapacity: "", vehiclePower: "", powerUnit: "", comment: "", docs: [] }; if (field === "docs" && value instanceof File) { vehiclesByIdx[idx].docs.push(value); } else if (typeof value === "string" && isVehicleStringField(field)) { vehiclesByIdx[idx][field] = value.trim(); } } const vehicles = Object.keys(vehiclesByIdx).sort((a,b)=>Number(a)-Number(b)).map((key)=>vehiclesByIdx[key]).filter((vehicle)=>vehicle.plate || vehicle.docs.length > 0); vehicleCount = vehicles.length; if (!email || !phone || vehicles.length === 0) throw new LeadValidationError("Missing required fields"); for (const vehicle of vehicles) { mapPeriod(vehicle.period); if (!countryMap[vehicle.countryFrom]) throw new LeadValidationError("Unsupported vehicle registration country"); if (multilateralAgreementCountries.has(vehicle.countryFrom)) throw new LeadValidationError("Frontier insurance is not available for the selected vehicle registration country"); if (!platePattern.test(vehicle.plate)) throw new LeadValidationError("Vehicle registration plate must contain 4 to 9 permitted characters and must not contain Q"); }
+    const attachments: {name:string;file:File}[] = [];
+    let totalBytes = 0;
+    for (const [index, vehicle] of vehicles.entries()) {
+      if (!vehicle.docs.length) throw new LeadValidationError("Vehicle registration documents are required");
+      for (const [fileIndex, file] of vehicle.docs.entries()) {
+        if (!file.size || !(file.type.startsWith("image/") || file.type === "application/pdf")) {
+          throw new LeadValidationError("Only non-empty image or PDF documents are accepted");
         }
+        totalBytes += file.size;
+        if (file.size > 10 * 1024 * 1024 || totalBytes > 20 * 1024 * 1024) {
+          return NextResponse.json({ok:false, message:"Attached files are too large", traceId}, {status:413});
+        }
+        attachments.push({name:`vehicle-${index + 1}-${vehicle.plate}-${fileIndex + 1}-${normalizeAttachmentFileName(file.name)}`, file});
       }
     }
-
-    await safeWriteLeadLog("INFO", "Lead submit completed", { traceId, stage: "deal_upsert", vehicles: vehicleCount, partialSuccess: hasFileProcessingIssue });
-    return NextResponse.json({ ok: true, partialSuccess: hasFileProcessingIssue, traceId }); } catch (error) {
-    const errorMessage = toErrorMessage(error);
+    const sections = vehicles.map(vehicle => buildVehicleEmailSection({ traceId, attribution, lang, firstName, lastName, phone, email, isCompany, birthDate, address, policyholderPass, companyInn, ceoFullName, ceoTitle, vehicle })).join("<hr>");
+    const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#333"><h1>Новая заявка на страхование</h1>${sections}</body></html>`;
+    stage = "smtp_report";
+    await sendSmtpMail({ to: APPLICATION_EMAIL_TO, subject: `Новая заявка ${traceId}`, html, attachments });
+    await safeWriteLeadLog("INFO", "Lead submit completed", { traceId, stage, vehicles: vehicleCount, docsCount: attachments.length });
+    return NextResponse.json({ ok: true, partialSuccess: false, traceId });
+  } catch (error) {
     const isValidationError = error instanceof LeadValidationError;
-    const isBitrixError = error instanceof BitrixIntegrationError;
-    const status = isValidationError ? 400 : isBitrixError ? 502 : 500;
-    const message = isValidationError ? errorMessage : isBitrixError ? "CRM integration is temporarily unavailable" : "Lead submit failed";
-    console.error(`[lead-api] Failed. traceId=${traceId}; stage=${stage}; vehicles=${vehicleCount}; message=${errorMessage}`);
-    await safeWriteLeadLog("ERROR", "Lead submit failed", { traceId, stage, vehicles: vehicleCount, error: errorMessage });
+    const status = isValidationError ? 400 : stage === "smtp_report" ? 502 : 500;
+    const message = isValidationError ? toErrorMessage(error) : "Lead submit failed";
+    await safeWriteLeadLog("ERROR", "Lead submit failed", { traceId, stage, vehicles: vehicleCount });
     return NextResponse.json({ ok: false, message, traceId }, { status });
-  } }
+  }
+}

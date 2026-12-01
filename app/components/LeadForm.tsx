@@ -350,6 +350,17 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
     try {
       const formEl = e.currentTarget;
       const formData = new FormData(formEl);
+      let totalUploadBytes = 0;
+      for (const [key, value] of formData.entries()) {
+        if (key.endsWith("[docs]") && value instanceof File) {
+          totalUploadBytes += value.size;
+        }
+      }
+      if (totalUploadBytes > maxTotalFilesBytes) {
+        setStatus("error");
+        setMessage("The attached files are too large for upload. Please attach smaller files.");
+        return;
+      }
 
       if (typeof window !== "undefined") {
         try {
