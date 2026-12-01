@@ -4,6 +4,7 @@ import { appendFile, mkdir, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import net from "node:net";
 import tls from "node:tls";
+import { makeDealImportCsv } from "../../lib/dealImportCsv";
 
 export const runtime = "nodejs";
 
@@ -307,7 +308,7 @@ async function sendSmtpMail({to,subject,html,attachments}:{to:string;subject:str
   ];
   for (const {name, file} of attachments) {
     messageParts.push(
-      `--${boundary}`, "Content-Type: application/octet-stream",
+      `--${boundary}`, file.type === "text/csv" ? "Content-Type: text/csv; charset=windows-1251" : "Content-Type: application/octet-stream",
       `Content-Disposition: attachment; filename="${name}"`,
       "Content-Transfer-Encoding: base64", "", wrapBase64(await fileToBase64(file)),
     );
@@ -391,9 +392,12 @@ export async function POST(req: Request) {
     }
     const sections = vehicles.map(vehicle => buildVehicleEmailSection({ traceId, attribution, lang, firstName, lastName, phone, email, isCompany, birthDate, address, policyholderPass, companyInn, ceoFullName, ceoTitle, vehicle })).join("<hr>");
     const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#333"><h1>Новая заявка на страхование</h1>${sections}</body></html>`;
+    const csv = makeDealImportCsv({ traceId, attribution, lang, firstName, lastName, phone, email, isCompany, birthDate, address, policyholderPass, companyInn, ceoFullName, ceoTitle, vehicles });
+    const csvName = `deal-${traceId}.csv`;
+    attachments.unshift({ name: csvName, file: new File([csv], csvName, { type: "text/csv" }) });
     stage = "smtp_report";
     await sendSmtpMail({ to: APPLICATION_EMAIL_TO, subject: `Новая заявка ${traceId}`, html, attachments });
-    await safeWriteLeadLog("INFO", "Lead submit completed", { traceId, stage, vehicles: vehicleCount, docsCount: attachments.length });
+    await safeWriteLeadLog("INFO", "Lead submit completed", { traceId, stage, vehicles: vehicleCount, docsCount: attachments.length - 1 });
     return NextResponse.json({ ok: true, partialSuccess: false, traceId });
   } catch (error) {
     const isValidationError = error instanceof LeadValidationError;

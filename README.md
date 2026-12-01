@@ -47,7 +47,7 @@ Create `.env` based on `.env.example` and configure:
 - `SMTP_PASS` - SMTP password.
 - `SMTP_FROM` - From email address.
 
-Insurance applications are delivered to `europolis@greencard.agency` in one email with all uploaded vehicle registration documents attached (up to 10 MB per file and 20 MB per application). The application is acknowledged only after the SMTP server accepts the complete message. The former `DEAL_REPORT_EMAIL_TO` variable is no longer used.
+Insurance applications are delivered to `europolis@greencard.agency` in one email with all uploaded vehicle registration documents attached (up to 10 MB per file and 20 MB per application), plus a generated deal import CSV (Windows-1251, semicolon separator, first row contains the exact relevant Bitrix24 template column names, one deal per vehicle). Contact information without matching deal columns is preserved in the comments; the full Unicode application is preserved in the HTML email. CSV enumerated field labels must be checked against the actual Bitrix24 import settings. The application is acknowledged only after the SMTP server accepts the complete message. The former `DEAL_REPORT_EMAIL_TO` variable is no longer used.
 
 Run `node scripts/test-lead-email.mjs` with Node.js 24 to verify the application flow against a local test SMTP server without sending real email.
 
