@@ -169,7 +169,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const bitrixUrl = `${webhook}/crm.lead.add.json`;
+    const bitrixUrl = `${webhook.replace(/\/$/, "")}/crm.lead.add.json`;
 
     const payload = {
       fields: {
@@ -192,9 +192,11 @@ export async function POST(req: Request) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(30000),
     });
 
-    if (!res.ok) {
+    const data = await res.json().catch(() => null) as { result?: unknown; error?: unknown } | null;
+    if (!res.ok || !data || data.error || (typeof data.result !== "number" && typeof data.result !== "string") || !Number.isSafeInteger(Number(data.result)) || Number(data.result) <= 0) {
       return Response.json(
         { ok: false, message: t.crmError },
         { status: 502 }

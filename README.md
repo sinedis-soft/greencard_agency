@@ -39,17 +39,18 @@ Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/bui
 
 Create `.env` based on `.env.example` and configure:
 
-- `BITRIX_WEBHOOK_URL` - Bitrix webhook URL (contact feedback form only; insurance applications do not use it).
+- `BITRIX_WEBHOOK_URL` - Bitrix webhook URL for both insurance applications and the contact feedback form.
 - `SMTP_HOST` - SMTP host.
 - `SMTP_PORT` - SMTP port (usually `465` for implicit TLS).
 - `SMTP_SECURE` - `true` for implicit TLS; use this for production. Plain SMTP is supported for local testing.
 - `SMTP_USER` - SMTP login.
 - `SMTP_PASS` - SMTP password.
 - `SMTP_FROM` - From email address.
+- `DEAL_REPORT_EMAIL_TO` - Optional address for supplementary email reports after successful CRM creation.
 
-Insurance applications are delivered to `europolis@greencard.agency` in one email with all uploaded vehicle registration documents attached (up to 10 MB per file and 20 MB per application). The application is acknowledged only after the SMTP server accepts the complete message. The former `DEAL_REPORT_EMAIL_TO` variable is no longer used.
+Insurance applications are submitted to Bitrix24 via REST: existing contacts are located by email, contacts and companies are created or updated, and one deal is created per vehicle with its registration documents (up to 10 MB per file and 20 MB per application). The application is acknowledged only after the CRM confirms creation. A supplementary email report with documents and CRM IDs can be sent when `DEAL_REPORT_EMAIL_TO` is configured; SMTP failure does not invalidate CRM success. Do not manually import that report as new deals. Contact feedback is submitted as a CRM lead.
 
-Run `node scripts/test-lead-email.mjs` with Node.js 24 to verify the application flow against a local test SMTP server without sending real email.
+Run `node scripts/test-lead-email.mjs` with Node.js 24 to verify the application flow against simulated Bitrix responses and a local test SMTP server without sending real email.
 
 ## SEO landing pages and locale indexation
 

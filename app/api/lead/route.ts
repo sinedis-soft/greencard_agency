@@ -13,7 +13,8 @@ const SMTP_SECURE = (process.env.SMTP_SECURE || "true").toLowerCase() === "true"
 const SMTP_USER = process.env.SMTP_USER;
 const SMTP_PASS = process.env.SMTP_PASS;
 const SMTP_FROM = process.env.SMTP_FROM;
-const APPLICATION_EMAIL_TO = "europolis@greencard.agency";
+const BITRIX_WEBHOOK = process.env.BITRIX_WEBHOOK_URL;
+const DEAL_REPORT_EMAIL_TO = process.env.DEAL_REPORT_EMAIL_TO;
 
 type VehicleInput = {
   countryFrom: string;
@@ -35,6 +36,37 @@ type VehicleInput = {
 type VehicleStringField = Exclude<keyof VehicleInput, "docs">;
 const vehicleStringFields: VehicleStringField[] = ["countryFrom","vehicleType","period","startDate","plate","vin","brend","year","engineType","engineCapacity","vehiclePower","powerUnit","comment"];
 function isVehicleStringField(field: string): field is VehicleStringField { return vehicleStringFields.includes(field as VehicleStringField); }
+
+const engineTypeMap: Record<string, string> = { petrol: "133", diesel: "135", Gas: "137", Gasoline: "139", Hybrid: "141", electric: "143" };
+const powerUnitMap: Record<string, string> = { kw: "145", ph: "147" };
+
+const langToComm: Record<string, string> = {
+  be: "3935", // Белорусский
+  ru: "3937", // Русский
+  uk: "3939", // Украинский
+
+  ka: "3941", // Грузинский
+  hy: "3943", // Армянский
+  kk: "3945", // Казахский
+  uz: "3947", // Узбекский
+  kg: "3949", // Кыргызский
+  az: "3951", // Азербайджанский
+
+  en: "3953", // Английский
+  pl: "3955", // Польский
+  tr: "3957", // Турецкий
+
+  ar: "4761",  // Арабский
+  ckb: "4763", // Центральнокурдский (сорани)
+  kmr: "4765", // Севернокурдский (курманджи)
+
+  ro: "4767", // Румынский
+  sr: "4769", // Сербский
+  sq: "4771", // Албанский
+  fa: "4773", // Персидский
+  he: "4775", // Иврит
+  mn: "4777", // Монгольский
+};
 
 const countryMap: Record<string, string> = {
   AM: "529",
@@ -86,6 +118,7 @@ const countryMap: Record<string, string> = {
   OTHER: "411",
 };
 
+const vehicleTypeMap: Record<string, string> = { car: "127", trailer: "129", bus: "131", moto: "217", special: "457", truck: "453" };
 const periodMap: Record<string, string> = { "30": "115", "60": "287", "90": "117", "180": "119", "365": "121" };
 
 class LeadValidationError extends Error { constructor(message: string) { super(message); this.name = "LeadValidationError"; } }
@@ -98,7 +131,7 @@ const platePattern = /^[A-PR-Z0-9-]{4,9}$/;
 
 function mapPeriod(value: string): string { const bitrixValue = periodMap[value]; if (!bitrixValue) throw new LeadValidationError(`Unsupported insurance period: ${value}`); return bitrixValue; }
 
-type LeadRouteStage = "form_parse" | "smtp_report";
+type LeadRouteStage = "form_parse" | "contact_lookup" | "contact_upsert" | "company_upsert" | "deal_upsert" | "smtp_report";
 type LogLevel = "INFO" | "ERROR";
 
 const LOG_DIR = path.join(process.cwd(), "logs");
@@ -169,6 +202,45 @@ async function safeWriteLeadLog(level: LogLevel, message: string, meta?: Record<
   }
 }
 
+
+class BitrixIntegrationError extends Error {
+  readonly reason: string;
+  readonly confirmedRejection: boolean;
+  constructor(reason: string, confirmedRejection = false) {
+    super("Bitrix integration failed");
+    this.reason = reason;
+    this.confirmedRejection = confirmedRejection;
+  }
+}
+
+async function bx(method: string, payload: unknown): Promise<unknown> {
+  if (!BITRIX_WEBHOOK) throw new BitrixIntegrationError("not_configured");
+  let response: Response;
+  try {
+    response = await fetch(`${BITRIX_WEBHOOK.replace(/\/$/, "")}/${method}.json`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch {
+    throw new BitrixIntegrationError("network_error");
+  }
+  let data: { result?: unknown; error?: string; error_description?: string };
+  try { data = await response.json(); }
+  catch { throw new BitrixIntegrationError("invalid_response"); }
+  if (!data || !response.ok || data.error) {
+    // Retry without files only when Bitrix explicitly rejects the file field.
+    // A timeout or unclear response might mean the deal was already created.
+    const rejectedFile = Boolean(data?.error && ![401, 403, 429].includes(response.status) && response.status < 500 &&
+      /(?:file|файл|UF_CRM_1686154280439)/i.test(`${data.error} ${data.error_description || ""}`));
+    const reason = typeof data?.error === "string" && /^[A-Z0-9_]{1,80}$/.test(data.error) ? data.error : `http_${response.status}`;
+    throw new BitrixIntegrationError(reason, rejectedFile);
+  }
+  if (data.result === undefined || data.result === false || data.result === null) throw new BitrixIntegrationError("invalid_result");
+  return data.result;
+}
 
 function toString(v: FormDataEntryValue | null): string { return typeof v === "string" ? v.trim() : ""; }
 async function fileToBase64(file: File): Promise<string> { return Buffer.from(await file.arrayBuffer()).toString("base64"); }
@@ -278,13 +350,36 @@ function parseAttribution(form: FormData, fallbackLang: string): AttributionData
   return attribution;
 }
 
+function appendAttributionComment(comment: string, attribution: AttributionData): string {
+  const rows = attributionFields
+    .map((field) => [field, attribution[field]] as const)
+    .filter(([, value]) => Boolean(value))
+    .map(([field, value]) => `${field}: ${value}`);
+
+  if (rows.length === 0) return comment;
+
+  const attributionBlock = ["--- Attribution ---", ...rows].join("\n");
+  return [comment, attributionBlock].filter(Boolean).join("\n\n").slice(0, 3000);
+}
+
+type BitrixFileValue = { fileData: [string, string] };
+function getIdFromFirstItem(value: unknown): number | null { if (!Array.isArray(value)) return null; const first = value[0]; if (!first || typeof first !== "object") return null; const id = (first as { ID?: unknown }).ID; const parsed = Number(id); return Number.isFinite(parsed) && parsed > 0 ? parsed : null; }
+function getCreatedId(value: unknown): number { const parsed = Number(value); if ((typeof value !== "number" && typeof value !== "string") || !Number.isSafeInteger(parsed) || parsed <= 0) throw new BitrixIntegrationError("invalid_result"); return parsed; }
+
+function getContactIdFromDuplicateResult(value: unknown): number | null {
+  if (!value || typeof value !== "object") return null;
+  const contactIds = (value as { CONTACT?: unknown }).CONTACT;
+  if (!Array.isArray(contactIds) || contactIds.length === 0) return null;
+  const parsed = Number(contactIds[0]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
 const escapeHtml = (value: string): string => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const formatValue = (value: string) => (value ? escapeHtml(value) : "<span style=\"color:#999;\">не заполнено</span>");
 
-function buildVehicleEmailSection(input: {traceId:string; attribution:AttributionData; lang:string; firstName:string; lastName:string; phone:string; email:string; isCompany:boolean; birthDate:string; address:string; policyholderPass:string; companyInn:string; ceoFullName:string; ceoTitle:string; vehicle:VehicleInput;}) {
+function buildVehicleEmailSection(input: {dealId:number; contactId:number; companyId:number; traceId:string; attribution:AttributionData; lang:string; firstName:string; lastName:string; phone:string; email:string; isCompany:boolean; birthDate:string; address:string; policyholderPass:string; companyInn:string; ceoFullName:string; ceoTitle:string; vehicle:VehicleInput;}) {
   const { vehicle } = input;
   const rows = [
-    ["Номер заявки", input.traceId], ["Язык", input.lang], ["Имя", input.firstName], ["Фамилия", input.lastName], ["Телефон", input.phone], ["Email", input.email], ["Юр. лицо", input.isCompany ? "Да" : "Нет"], ["Дата рождения", input.birthDate], ["Адрес", input.address], ["Паспорт", input.policyholderPass], ["ИНН", input.companyInn], ["ФИО директора", input.ceoFullName], ["Должность директора", input.ceoTitle], ["Страна", vehicle.countryFrom], ["Тип ТС", vehicle.vehicleType], ["Период", vehicle.period], ["Дата старта", vehicle.startDate], ["Номер", vehicle.plate], ["VIN", vehicle.vin], ["Бренд", vehicle.brend], ["Год", vehicle.year], ["Тип двигателя", vehicle.engineType], ["Объем", vehicle.engineCapacity], ["Мощность", vehicle.vehiclePower], ["Ед. мощности", vehicle.powerUnit], ["Комментарий", vehicle.comment], ["Кол-во документов", String(vehicle.docs.length)], ...Object.entries(input.attribution),
+    ["Номер заявки", input.traceId], ["Сделка ID", String(input.dealId)], ["Контакт ID", String(input.contactId)], ["Компания ID", String(input.companyId)], ["Язык", input.lang], ["Имя", input.firstName], ["Фамилия", input.lastName], ["Телефон", input.phone], ["Email", input.email], ["Юр. лицо", input.isCompany ? "Да" : "Нет"], ["Дата рождения", input.birthDate], ["Адрес", input.address], ["Паспорт", input.policyholderPass], ["ИНН", input.companyInn], ["ФИО директора", input.ceoFullName], ["Должность директора", input.ceoTitle], ["Страна", vehicle.countryFrom], ["Тип ТС", vehicle.vehicleType], ["Период", vehicle.period], ["Дата старта", vehicle.startDate], ["Номер", vehicle.plate], ["VIN", vehicle.vin], ["Бренд", vehicle.brend], ["Год", vehicle.year], ["Тип двигателя", vehicle.engineType], ["Объем", vehicle.engineCapacity], ["Мощность", vehicle.vehiclePower], ["Ед. мощности", vehicle.powerUnit], ["Комментарий", vehicle.comment], ["Кол-во документов", String(vehicle.docs.length)], ...Object.entries(input.attribution),
   ];
   const rowsHtml = rows.map(([k,v])=>`<tr><td style="padding:8px;border:1px solid #ddd;background:#f8f8f8;"><strong>${escapeHtml(k)}</strong></td><td style="padding:8px;border:1px solid #ddd;">${formatValue(v)}</td></tr>`).join("");
   return `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:14px;">${rowsHtml}</table>`;
@@ -389,17 +484,105 @@ export async function POST(req: Request) {
         attachments.push({name:`vehicle-${index + 1}-${vehicle.plate}-${fileIndex + 1}-${normalizeAttachmentFileName(file.name)}`, file});
       }
     }
-    const sections = vehicles.map(vehicle => buildVehicleEmailSection({ traceId, attribution, lang, firstName, lastName, phone, email, isCompany, birthDate, address, policyholderPass, companyInn, ceoFullName, ceoTitle, vehicle })).join("<hr>");
-    const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#333"><h1>Новая заявка на страхование</h1>${sections}</body></html>`;
-    stage = "smtp_report";
-    await sendSmtpMail({ to: APPLICATION_EMAIL_TO, subject: `Новая заявка ${traceId}`, html, attachments });
-    await safeWriteLeadLog("INFO", "Lead submit completed", { traceId, stage, vehicles: vehicleCount, docsCount: attachments.length });
-    return NextResponse.json({ ok: true, partialSuccess: false, traceId });
+    stage = "contact_lookup";
+    const duplicateResult = await bx("crm.duplicate.findbycomm", { type: "EMAIL", values: [email] });
+    stage = "contact_upsert";
+    const contactFields = {
+      NAME: firstName, LAST_NAME: lastName,
+      PHONE: [{ VALUE: phone, VALUE_TYPE: "WORK" }],
+      EMAIL: [{ VALUE: email, VALUE_TYPE: "WORK" }],
+      UF_CRM_1753957395750: langToComm[lang] || "3953",
+      UF_CRM_CONTACT_1686145698592: policyholderPass,
+      ...(isCompany ? {} : { BIRTHDATE: birthDate, ADDRESS: address }),
+    };
+    const existingContactId = getContactIdFromDuplicateResult(duplicateResult);
+    let contactId: number;
+    if (existingContactId) {
+      contactId = existingContactId;
+      await bx("crm.contact.update", { id: contactId, fields: contactFields });
+    } else {
+      contactId = getCreatedId(await bx("crm.contact.add", { fields: contactFields }));
+    }
+
+    let companyId = 1817;
+    if (isCompany) {
+      stage = "company_upsert";
+      const companyList = await bx("crm.company.list", { filter: { UF_CRM_COMPANY_1692911328252: companyInn }, select: ["ID"], start: -1 });
+      const companyFields = {
+        TITLE: companyInn ? `Company ${companyInn}` : `Company ${lastName} ${firstName}`.trim(),
+        UF_CRM_COMPANY_1692911328252: companyInn,
+        UF_CRM_1709019759168: ceoFullName,
+        UF_CRM_1709019814756: ceoTitle,
+      };
+      const existingCompanyId = getIdFromFirstItem(companyList);
+      if (existingCompanyId) {
+        companyId = existingCompanyId;
+        await bx("crm.company.update", { id: companyId, fields: companyFields });
+      } else {
+        companyId = getCreatedId(await bx("crm.company.add", { fields: companyFields }));
+      }
+    }
+
+    const dealIds: number[] = [];
+    let hasFileProcessingIssue = false;
+    stage = "deal_upsert";
+    for (const [index, vehicle] of vehicles.entries()) {
+      const docs: BitrixFileValue[] = [];
+      for (const [fileIndex, file] of vehicle.docs.entries()) {
+        docs.push({ fileData: [`vehicle-${index + 1}-${vehicle.plate}-${fileIndex + 1}-${normalizeAttachmentFileName(file.name)}`, await fileToBase64(file)] });
+      }
+      const fields = {
+        TITLE: `Lead ${lastName} ${firstName} ${vehicle.plate}`.trim(),
+        CONTACT_ID: contactId, COMPANY_ID: companyId,
+        UF_CRM_1686152306664: countryMap[vehicle.countryFrom] || "411",
+        UF_CRM_1686152567597: vehicleTypeMap[vehicle.vehicleType] || "127",
+        UF_CRM_1686152209741: mapPeriod(vehicle.period),
+        UF_CRM_1686152149204: vehicle.startDate,
+        UF_CRM_1686152485641: vehicle.plate,
+        UF_CRM_1686152659867: vehicle.vin,
+        UF_CRM_1686152515152: vehicle.brend,
+        UF_CRM_1686152614718: vehicle.year ? Number(vehicle.year) : "",
+        UF_CRM_1686152745455: engineTypeMap[vehicle.engineType] || "",
+        UF_CRM_1686152831791: vehicle.engineCapacity ? Number(vehicle.engineCapacity) : "",
+        UF_CRM_1686152861297: vehicle.vehiclePower ? Number(vehicle.vehiclePower) : "",
+        UF_CRM_1686152902186: powerUnitMap[vehicle.powerUnit] || "",
+        COMMENTS: appendAttributionComment(vehicle.comment, attribution),
+        UF_CRM_1693578066803: "401",
+        UF_CRM_1686682902533: "813",
+        UF_CRM_1690539097: "425",
+        UF_CRM_1700656576088: "",
+        UF_CRM_1686683031442: "231",
+      };
+      let dealId: number;
+      try {
+        dealId = getCreatedId(await bx("crm.deal.add", { fields: { ...fields, UF_CRM_1686154280439: docs } }));
+      } catch (error) {
+        if (!(error instanceof BitrixIntegrationError) || !error.confirmedRejection) throw error;
+        await safeWriteLeadLog("ERROR", "Bitrix rejected files during deal add", { traceId, stage, docsCount: docs.length });
+        dealId = getCreatedId(await bx("crm.deal.add", { fields }));
+        hasFileProcessingIssue = true;
+      }
+      dealIds.push(dealId);
+    }
+
+    // The CRM is authoritative; mail is a supplementary report, never a second import.
+    if (DEAL_REPORT_EMAIL_TO) {
+      stage = "smtp_report";
+      const sections = vehicles.map((vehicle, index) => buildVehicleEmailSection({ dealId: dealIds[index], contactId, companyId, traceId, attribution, lang, firstName, lastName, phone, email, isCompany, birthDate, address, policyholderPass, companyInn, ceoFullName, ceoTitle, vehicle })).join("<hr>");
+      const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#333"><h1>Заявка зарегистрирована в Битрикс24</h1>${sections}</body></html>`;
+      try {
+        await sendSmtpMail({ to: DEAL_REPORT_EMAIL_TO, subject: `Сделки #${dealIds.join(", #")}`, html, attachments });
+      } catch {
+        await safeWriteLeadLog("ERROR", "SMTP report failed after CRM success", { traceId, stage });
+      }
+    }
+    await safeWriteLeadLog("INFO", "Lead submit completed", { traceId, stage: "deal_upsert", vehicles: vehicleCount, docsCount: attachments.length, partialSuccess: hasFileProcessingIssue });
+    return NextResponse.json({ ok: true, partialSuccess: hasFileProcessingIssue, traceId });
   } catch (error) {
     const isValidationError = error instanceof LeadValidationError;
-    const status = isValidationError ? 400 : stage === "smtp_report" ? 502 : 500;
-    const message = isValidationError ? toErrorMessage(error) : "Lead submit failed";
-    await safeWriteLeadLog("ERROR", "Lead submit failed", { traceId, stage, vehicles: vehicleCount });
+    const status = isValidationError ? 400 : error instanceof BitrixIntegrationError ? 502 : 500;
+    const message = isValidationError ? toErrorMessage(error) : error instanceof BitrixIntegrationError ? "CRM integration is temporarily unavailable" : "Lead submit failed";
+    await safeWriteLeadLog("ERROR", "Lead submit failed", { traceId, stage, vehicles: vehicleCount, ...(error instanceof BitrixIntegrationError ? { reason: error.reason } : {}) });
     return NextResponse.json({ ok: false, message, traceId }, { status });
   }
 }
