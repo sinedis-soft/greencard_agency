@@ -4,6 +4,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import type { Lang } from "@/app/dictionaries/header";
+import { getPartnerDictionary } from "@/app/dictionaries/partner";
 import { getLeadFormDictionary } from "@/app/dictionaries/leadForm";
 import { getPolicyPrice, formatCurrency } from "@/app/lib/insurancePrices";
 import SubmissionModal from "@/app/components/SubmissionModal";
@@ -181,6 +182,10 @@ function todayISO(): string {
   return yyyy + "-" + mm + "-" + dd;
 }
 
+function todayUTCISO(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
 function maxBirthDateISO(): string {
   const d = new Date();
   d.setFullYear(d.getFullYear() - 18);
@@ -192,8 +197,10 @@ function maxBirthDateISO(): string {
   return yyyy + "-" + mm + "-" + dd;
 }
 
-export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean }) {
+export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean; variant?: "partner" }) {
   const t = getLeadFormDictionary(props.lang);
+  const isPartner = props.variant === "partner";
+  const partner = getPartnerDictionary(props.lang);
 
   const [step, setStep] = useState<Step>(1);
   const [hasVisitedStepTwo, setHasVisitedStepTwo] = useState(false);
@@ -230,6 +237,8 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
 
   useEffect(() => {
     trackFunnelEvent("lead_form_view", { language: props.lang }, { onceKey: props.lang });
+
+    if (isPartner) return;
 
     function applyCalculatorSelection(selection: { vehicle?: unknown; term?: unknown }) {
       const vehicleType = typeof selection.vehicle === "string" ? selection.vehicle : "";
@@ -269,7 +278,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
     return () => {
       window.removeEventListener("calculatorSelectionChanged", onCalculatorSelectionChanged);
     };
-  }, [props.lang]);
+  }, [props.lang, isPartner]);
 
   function addVehicle() {
     setVehicleBlocks(function (prev) {
@@ -343,7 +352,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
     setStatus("idle");
     setMessage("");
 
-    if (!validateStep(2)) return;
+    if (step !== 2 || !validateStep(2)) return;
 
     setStatus("loading");
 
@@ -358,7 +367,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
       }
       if (totalUploadBytes > maxTotalFilesBytes) {
         setStatus("error");
-        setMessage("The attached files are too large for upload. Please attach smaller files.");
+        setMessage(isPartner ? partner.fileSizeError : "The attached files are too large for upload. Please attach smaller files.");
         return;
       }
 
@@ -375,7 +384,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
         vehicle_count: vehicleBlocks.length,
       });
 
-      const res = await fetch("/api/lead", {
+      const res = await fetch(isPartner ? "/api/partner" : "/api/lead", {
         method: "POST",
         body: formData,
       });
@@ -417,7 +426,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
       if (!res.ok || !ok) {
         if (res.status === 413) {
           setStatus("error");
-          setMessage("The attached files are too large for upload. Please attach smaller files.");
+          setMessage(isPartner ? partner.fileSizeError : "The attached files are too large for upload. Please attach smaller files.");
           trackFunnelEvent("lead_submit_error", {
             language: props.lang,
             error_status: res.status,
@@ -428,7 +437,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
 
         const traceSuffix = data?.traceId ? ` Trace ID: ${data.traceId}` : "";
         setStatus("error");
-        setMessage(`${serverMsg || t.statusError}${traceSuffix}`);
+        setMessage(`${(isPartner ? t.statusError : serverMsg || t.statusError)}${traceSuffix}`);
         setOutcome("none");
         trackFunnelEvent("lead_submit_error", {
           language: props.lang,
@@ -462,7 +471,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
     }
   }
 
-  const minStartDate = useSyncExternalStore(() => () => {}, todayISO, () => "");
+  const minStartDate = useSyncExternalStore(() => () => {}, isPartner ? todayUTCISO : todayISO, () => "");
   const maxBirthDate = useSyncExternalStore(() => () => {}, maxBirthDateISO, () => "");
   const statusId = "lead-form-status";
 
@@ -760,6 +769,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
                     onChange={(ev) => setPhone(formatPhone(ev.target.value))}
                     required
                     inputMode="tel"
+                    pattern={isPartner ? "[+][0-9]{5,15}" : undefined}
                     autoComplete="tel"
                   />
                 </div>
@@ -769,6 +779,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
                   <input
                     id="email"
                     name="contact_email"
+                    type={isPartner ? "email" : undefined}
                     placeholder="exempl@mail.pl"
                     className="input"
                     value={email}
@@ -854,6 +865,24 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
                   docs: `vehicle-${id}-docs`,
                 };
 
+                const plateField = (
+                  <div className="field">
+                    <label htmlFor={fieldIds.plate}>{t.policy.vehiclePlate} *</label>
+                    <input
+                      id={fieldIds.plate}
+                      name={"vehicles[" + idx + "][plate]"}
+                      className="input"
+                      required
+                      minLength={4}
+                      maxLength={9}
+                      pattern={"[A-PR-Z0-9\\-]{4,9}"}
+                      onChange={(e) => {
+                        e.currentTarget.value = formatPlate(e.currentTarget.value);
+                      }}
+                    />
+                  </div>
+                );
+
                 return (
                   <div key={id} className="vehicle">
                     <div className="vehicle__top">
@@ -919,7 +948,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
                     </div>
 
                     <div className="row-2">
-                      <div className="field">
+                      {!isPartner && <div className="field">
                         <label htmlFor={fieldIds.countryFrom}>{t.policy.countryFrom} *</label>
                         <select
                           id={fieldIds.countryFrom}
@@ -949,7 +978,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
                             {t.policy.multilateralAgreementWarning}
                           </div>
                         ) : null}
-                      </div>
+                      </div>}
 
                       <div className="field">
                         <label htmlFor={fieldIds.vehicleType}>{t.policy.vehicleType} *</label>
@@ -981,26 +1010,12 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
                           })}
                         </select>
                       </div>
+                      {isPartner && plateField}
                     </div>
 
-                    
-
+                    {!isPartner && <>
                     <div className="row-2">
-                      <div className="field">
-                        <label htmlFor={fieldIds.plate}>{t.policy.vehiclePlate} *</label>
-                        <input
-                          id={fieldIds.plate}
-                          name={"vehicles[" + idx + "][plate]"}
-                          className="input"
-                          required
-                          minLength={4}
-                          maxLength={9}
-                          pattern="[A-PR-Z0-9-]{4,9}"
-                          onChange={(e) => {
-                            e.currentTarget.value = formatPlate(e.currentTarget.value);
-                          }}
-                        />
-                      </div>
+                      {plateField}
 
                       <div className="field">
                         <label htmlFor={fieldIds.vin}>{t.policy.vehicleVin} *</label>
@@ -1194,6 +1209,8 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
                       />
                     </div>
 
+                    </>}
+
                     <div className="field">
                       <label htmlFor={fieldIds.docs}>
                         {t.policy.docsLabel} *
@@ -1211,7 +1228,24 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
                           const fl = e.currentTarget.files;
                           if (!fl) return;
 
-                          const ok = validateFiles(
+                          if (isPartner) {
+                            const files = Array.from(fl);
+                            const error = files.some((file) => !file.size || !(file.type.startsWith("image/") || file.type === "application/pdf"))
+                              ? partner.fileTypeError
+                              : files.some((file) => file.size > maxSingleFileBytes) || files.reduce((total, file) => total + file.size, 0) > maxTotalFilesBytes
+                                ? partner.fileSizeError
+                                : "";
+                            if (error) {
+                              e.currentTarget.value = "";
+                              setVehicleFileCounts((prev) => ({ ...prev, [id]: 0 }));
+                              setStatus("error");
+                              setMessage(error);
+                              return;
+                            }
+                            setStatus("idle");
+                            setMessage("");
+                          }
+                          const ok = isPartner || validateFiles(
                             fl,
                             forbiddenTypes,
                             t.fileForbidden,
@@ -1232,7 +1266,7 @@ export default function LeadForm(props: { lang: Lang; showOrderSummary?: boolean
                           });
                         }}
                       />
-                      <div className="help">{t.policy.docsHint}</div>
+                      <div className="help">{t.policy.docsHint}{isPartner ? " " + partner.fileSizeError : ""}</div>
                     </div>
                   </div>
                 );
