@@ -5,6 +5,7 @@ import { registerHooks } from "node:module";
 // Node's standalone TypeScript loader needs the explicit Next.js entrypoint.
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === "./handler" || specifier === "../lead/handler") return nextResolve(specifier + ".ts", context);
     return nextResolve(specifier === "next/server" ? "next/server.js" : specifier, context);
   },
 });
@@ -153,6 +154,65 @@ try {
   assert.equal((await contactPost(contactRequest())).status, 502);
   failCrm = false;
   assert.equal((await contactPost(contactRequest())).status, 200);
+  // Partner requests share the CRM pipeline but cannot submit additional vehicle data.
+  const { POST: partnerPost } = await import("../app/api/partner/route.ts");
+  function partnerRequest(change = () => {}, origin = "http://localhost") {
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      contact_firstNameLat: "Example", contact_lastNameLat: "Client", contact_phone: "+10000000000",
+      contact_email: "dummy@example.invalid", policyholder_birthDate: "1980-01-01",
+      policyholder_pass: "TEST123", policyholder_address: "Example address", termsAccepted: "yes", lang: "ru",
+    })) form.set(key, value);
+    for (let i = 0; i < 2; i++) {
+      form.set(`vehicles[${i}][period]`, "30");
+      form.set(`vehicles[${i}][startDate]`, new Date(Date.now() + 86400000).toISOString().slice(0, 10));
+      form.set(`vehicles[${i}][plate]`, `TEST${i}`);
+      form.set(`vehicles[${i}][vehicleType]`, i ? "trailer" : "truck");
+      form.append(`vehicles[${i}][docs]`, new File([pdf], "registration.pdf", { type: "application/pdf" }));
+    }
+    change(form);
+    return new Request("http://localhost/api/partner", { method: "POST", headers: { origin }, body: form });
+  }
+  calls.length = 0;
+  const partnerResponse = await partnerPost(partnerRequest());
+  assert.equal(partnerResponse.status, 200);
+  assert.equal((await partnerResponse.json()).ok, true);
+  const partnerDeals = calls.filter(call => call.method === "crm.deal.add");
+  assert.equal(partnerDeals.length, 2);
+  assert.equal(partnerDeals[0].payload.fields.UF_CRM_1686152567597, "453");
+  assert.equal(partnerDeals[1].payload.fields.UF_CRM_1686152567597, "129");
+  for (const deal of partnerDeals) {
+    for (const omittedField of ["UF_CRM_1686152306664", "UF_CRM_1686152659867", "UF_CRM_1686152515152", "UF_CRM_1686152614718", "UF_CRM_1686152745455", "UF_CRM_1686152831791", "UF_CRM_1686152861297", "UF_CRM_1686152902186"]) {
+      assert.equal(Object.hasOwn(deal.payload.fields, omittedField), false);
+    }
+    assert.match(deal.payload.fields.COMMENTS, /route: partner/);
+    assert.ok(deal.payload.fields.UF_CRM_1686154280439.length);
+  }
+  calls.length = 0;
+  for (const mutate of [
+    form => form.delete("vehicles[1][docs]"),
+    form => form.set("vehicles[1][vehicleType]", "unknown"),
+    form => form.set("vehicles[1][startDate]", "2024-02-30"),
+    form => form.set("vehicles[1][startDate]", "2000-01-01"),
+    form => form.set("vehicles[1][period]", "10"),
+    form => form.set("vehicles[1][plate]", "TESTQ"),
+    form => form.set("vehicles[1][countryFrom]", "PL"),
+    form => form.delete("termsAccepted"),
+    form => form.delete("policyholder_pass"),
+    form => form.set("vehicles[1][docs]", new File(["bad"], "sample.zip", { type: "application/zip" })),
+    form => form.set("vehicles[1][docs]", new File([], "empty.pdf", { type: "application/pdf" })),
+  ]) {
+    assert.equal((await partnerPost(partnerRequest(mutate))).status, 400);
+  }
+  assert.equal((await partnerPost(partnerRequest(form => form.set("vehicles[1][docs]", new File([new Uint8Array(10 * 1024 * 1024 + 1)], "large.pdf", { type: "application/pdf" })) ))).status, 413);
+  assert.equal((await partnerPost(partnerRequest(() => {}, "https://example.invalid"))).status, 403);
+  assert.equal(calls.length, 0);
+  // Standard route must still reject missing registration country.
+  const standardMissingCountry = await request().formData();
+  standardMissingCountry.delete("vehicles[0][countryFrom]");
+  assert.equal((await POST(new Request("http://localhost/api/lead", { method: "POST", body: standardMissingCountry }))).status, 400);
+  assert.equal(calls.length, 0);
+  console.log("PASS: partner multi-vehicle requests, isolated validation, documents, origin check and unchanged standard country requirement.");
   globalThis.fetch = originalFetch;
   console.log("PASS: CRM contacts, companies, deals, attachments, feedback, SMTP failure and CRM rejection.");
 } finally {
