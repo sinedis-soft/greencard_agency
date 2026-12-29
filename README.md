@@ -256,3 +256,118 @@ Verify in GA4 DebugView with test data only:
 3. Completing the first step emits `lead_step_1_complete` without names, email, phone, passport, address, VIN, plate, or uploaded-document data.
 4. A successful API response `{ ok: true }` emits exactly one `generate_lead`, including when `partialSuccess` is `true`.
 5. A failed submission emits `lead_submit_error` with only safe status/type fields and no full API response text.
+
+## Bing indexing and IndexNow
+
+The XML sitemap lists only public canonical pages, including only genuinely
+published translations. Update the appropriate content date in `app/seo.ts`
+when a page changes materially (use `lastModifiedByLocale` for translation-only
+changes). Do not set dates to the time of every build.
+
+### First deployment
+
+IndexNow uses the official [IndexNow protocol](https://www.indexnow.org/documentation).
+The ownership key is generated on the production server, not committed to Git.
+For an existing PM2 deployment, prefer the automated script described below.
+For manual deployment, run from the site's existing directory after merging this change:
+
+```bash
+npm ci
+npm run indexnow:setup
+npm run build
+# Restart the existing production process (e.g. the configured PM2 application).
+# Wait until https://greencard.agency serves the new build.
+npm run indexnow:preview
+npm run indexnow:submit
+```
+
+Setup is idempotent and creates a root-level ownership text file in `public/`
+plus local state in `.indexnow/`. Preserve both across deployments; keep the
+state directory outside any clean/recreated release directory (or use a persistent
+symlink to it). Do not commit the generated key, text file or state. A preview
+performs production GET requests only and does not send anything to a search engine.
+
+### Automated PM2 deployment
+
+After merging this change, update the existing production checkout to obtain
+`deploy.sh`. Run the script as the same system user who owns the existing PM2
+application. Git, npm, PM2, curl and flock must be available on PATH.
+
+```bash
+git pull --ff-only origin main
+pm2 list
+./deploy.sh greencard-agency
+```
+
+Replace the example `greencard-agency` with the exact name from `pm2 list`.
+For subsequent updates, the single `./deploy.sh` command with that name is sufficient. The script runs from the directory in which it
+is stored, requires a clean tracked `main` checkout (except the generated
+`next-env.d.ts`), pulls only fast-forward changes, prepares the ownership file,
+installs dependencies (including development dependencies required for the
+build), builds the website and restarts the named PM2 application. It verifies
+the new Next.js build ID in the HTML returned by
+`https://greencard.agency/en` plus an HTTP 200 sitemap response before calling
+IndexNow. Build-ID detection is tested against the current Next.js version;
+recheck it on framework upgrades.
+
+This is an in-place deployment for the existing PM2 setup, not an atomic
+zero-downtime release or a rollback mechanism. A failed build never triggers
+the restart or IndexNow, but installing/building in the active checkout can
+temporarily affect the currently running site. If IndexNow fails after a
+successful restart, the website remains deployed; retry the submission after
+the issue is resolved. No PM2 or Nginx configuration is changed by the script.
+
+Optionally schedule a daily retry as the same system user. Replace the example
+path with the actual production checkout and ensure the scheduler's PATH can
+find Node and npm (especially if installed with a version manager):
+
+```cron
+0 3 * * * cd /path/to/greencard_agency && flock -n .indexnow/deploy.lock npm run indexnow:submit >> "$HOME/indexnow.log" 2>&1
+```
+
+The scheduler uses the same deployment lock to avoid running during a rebuild.
+Keep `.indexnow/` between deployments. Never submit from development/preview
+environments or from a build hook before publication.
+
+The command verifies the live ownership file, reads both live sitemap sections
+with cache-busting GET requests, validates that all listed pages are HTTP 200,
+self-canonical, indexable and belong to the local production build ID, and
+compares hashes of meaningful rendered content, metadata, structured data and
+lastmod. It excludes form-only pages, administrative/API paths, private or
+noindex pages and URL parameters. It includes newly retired URLs and previously
+submitted URLs that disappear from the sitemap only after confirming a permanent
+removal or redirect. The first run of this site-wide indexing rollout submits
+the 130 live pages and 46 addresses retired by this change; older historical
+removals stay in the regression list, not the notification queue. Later runs
+submit only added, changed or newly retired URLs. For a newly retired public
+address that was never in the sitemap, add it to both the retirement regression
+list and the IndexNow-specific list.
+
+Only HTTP 200 and 202 responses from IndexNow advance the persisted submission
+state. HTTP 202 is acceptance pending key validation, not confirmation of indexing.
+Other responses stop the process without marking the rejected batch as sent.
+Transient GET failures have bounded retries; POST requests are not repeated
+automatically (a lost response may have been accepted). On rate limits, respect
+Retry-After before retrying. Do not delete persisted state to force repeat
+submissions. Concurrent runs use a Linux flock on `.indexnow/indexnow.lock`;
+the operating system releases it even when a process is killed. Do not remove
+the lock file during an active run.
+
+### Verification
+
+```bash
+npm run lint
+npx tsc --noEmit
+npm run build
+npm run test:indexnow
+npm run test:deploy
+npm run check:bing-indexing
+```
+
+The last command checks a local production build: sitemap addresses, canonicals,
+reciprocal language links, visible content, actual HTTP removal responses,
+localized EURO-POLIS links, and the exclusion of order and partner forms.
+The IndexNow tests mock the notification endpoint; local tests never submit
+URLs to Bing. After deploying, inspect IndexNow statistics and crawling/indexing
+status in Bing Webmaster Tools. Receiving an IndexNow notification does not
+guarantee indexing or ranking.

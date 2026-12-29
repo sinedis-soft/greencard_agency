@@ -9,6 +9,7 @@ import TariffCards from "@/app/components/TariffCards";
 import type { PriceVehicle } from "@/app/lib/insurancePrices";
 import RelatedRoutes from "@/app/components/RelatedRoutes";
 import { getRoutesDictionary } from "@/app/dictionaries/routes";
+import { hasRouteCatalog } from "@/app/routeRegistry";
 import LeadForm from "@/app/components/LeadForm";
 import { BusinessHoursBanner } from "@/app/components/BusinessHoursBanner";
 import { getHomeDictionary } from "@/app/dictionaries/home";
@@ -71,8 +72,12 @@ export default function UaeLandingPage({ lang, dictionary: t, review, pagePath, 
           <li>
             <Link href={`/${lang}`}>{homeCrumbByLang[lang]}</Link>
           </li>
-          <li aria-hidden="true">/</li>
-          <li><Link href={`/${lang}/routes`}>{routesDictionary.title}</Link></li>
+          {pagePath?.startsWith("/route/") && hasRouteCatalog(lang) ? (
+            <>
+              <li aria-hidden="true">/</li>
+              <li><Link href={`/${lang}/routes`}>{routesDictionary.title}</Link></li>
+            </>
+          ) : null}
           <li aria-hidden="true">/</li>
           <li aria-current="page">{t.breadcrumbTitle}</li>
         </ol>

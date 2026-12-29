@@ -36,7 +36,6 @@ function stringValuesFromArray(source, name) {
 
 const pageRoutes = walk(routeRoot)
   .filter((path) => path.endsWith(`${sep}page.tsx`))
-  .filter((path) => !readFileSync(path, "utf8").includes("return null"))
   .map((path) => `/${relative(routeRoot, path).split(sep).slice(0, -1).join("/")}`)
   .sort();
 
@@ -53,14 +52,16 @@ for (const route of pageRoutes) {
 
 for (const route of sitemapRoutes) {
   assert(routeMeta.has(route), `${route} is in SITEMAP_ROUTE_ROUTES but missing from ROUTE_META`);
+  assert(pageRoutes.includes(route.replace(/^\/route/, "")), `${route} is in the sitemap but has no page file`);
 }
 
 assert(!sitemapSource.includes("/kk/route/belarus/poland"), "/kk/route/belarus/poland must not be hard-coded in sitemap output");
-const routeLocalesBody = `${seoSource}\n${registrySource}`;
+const expertSource = readFileSync(join(process.cwd(), "app", "experts", "experts.ts"), "utf8");
 const belarusPolandLocales = registrySource.match(/defineRoute\("belarus", "poland", \[([^\]]+)\]/)?.[1] ?? "";
 assert(belarusPolandLocales.includes('"kk"'), "kk must be included in /route/belarus/poland hreflang/static params");
 const algeriaFranceLocales = registrySource.match(/defineRoute\("algeria", "france", \[([^\]]+)\]/)?.[1] ?? "";
 assert(algeriaFranceLocales.includes('"ru"'), "ru must be included in /route/algeria/france hreflang/static params");
+assert(seoSource.includes('"experts/sergey-anatska": SUPPORTED_EXPERT_LOCALES'), "Expert route locales must use the shared list");
 const unchangedRouteLocales = {
   "belarus/lithuania": ["ru", "en", "be", "ka", "hy", "ar"],
   "georgia/romania": ["ru", "en", "be", "ka", "kk"],
@@ -73,9 +74,11 @@ const unchangedRouteLocales = {
 };
 for (const [route, expectedLocales] of Object.entries(unchangedRouteLocales)) {
   const [origin, destination] = route.split("/");
-  const values = destination && origin !== "experts"
+  const values = origin === "experts"
+    ? expertSource.match(/SUPPORTED_EXPERT_LOCALES = \[([^\]]+)\]/)?.[1] ?? ""
+    : destination
     ? registrySource.match(new RegExp(`defineRoute\\("${origin}", "${destination}", \\[([^\\]]+)\\]`))?.[1] ?? ""
-    : routeLocalesBody.match(new RegExp(`"?${route.replace("/", "\\/")}"?\\s*:\\s*\\[([^\\]]+)\\]`))?.[1] ?? "";
+    : "";
   const actualLocales = [...values.matchAll(/"([a-z]+)"/g)].map(([, locale]) => locale);
   assert(JSON.stringify(actualLocales) === JSON.stringify(expectedLocales), `${route} locale matrix must remain unchanged`);
 }

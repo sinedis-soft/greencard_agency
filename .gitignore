@@ -47,3 +47,7 @@ yarn-error.log*
 next-env.d.ts
 
 !.env.example
+
+# IndexNow local ownership proof and submission state (keep across deployments)
+/.indexnow/
+/public/indexnow-*.txt

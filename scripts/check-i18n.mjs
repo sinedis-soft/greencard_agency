@@ -127,6 +127,10 @@ function parseRouteLocales() {
     route,
     [...values.matchAll(/"([a-z]+)"/g)].map(([, locale]) => locale),
   ]));
+  const expertSource = readFileSync(join(root, "app", "experts", "experts.ts"), "utf8");
+  const expertLocales = expertSource.match(/SUPPORTED_EXPERT_LOCALES = \[([^\]]+)\]/)?.[1] ?? "";
+  assert(seoSource.includes('"experts/sergey-anatska": SUPPORTED_EXPERT_LOCALES'), "Expert locale registry must use the shared list");
+  result.set("experts/sergey-anatska", [...expertLocales.matchAll(/"([a-z]+)"/g)].map(([, locale]) => locale));
   for (const match of registrySource.matchAll(/defineRoute\("([^"]+)", "([^"]+)", \[([^\]]+)\]/g)) {
     result.set(`${match[1]}/${match[2]}`, [...match[3].matchAll(/"([a-z]+)"/g)].map(([, locale]) => locale));
   }
@@ -259,7 +263,6 @@ for (const item of FULL_DICTIONARY_EXCLUSIONS) {
 }
 
 for (const route of routePages) {
-  if (route.startsWith("saudi-arabia/")) continue;
   assert(routeLocales.has(route), `${route} has page.tsx but is missing from the route locale registry`);
   assert(sitemapRoutes.has(route), `${route} has page.tsx but is missing from the generated route sitemap`);
 }

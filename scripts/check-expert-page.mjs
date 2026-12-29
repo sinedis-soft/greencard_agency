@@ -18,7 +18,7 @@ assert(expertSource.includes('id: "sergey-anatska"'), "central expert record is 
 assert(JSON.stringify(locales) === JSON.stringify(["ru", "pl", "en", "be"]), "expert locales must be ru, pl, en, be only");
 for (const locale of locales) assert(new RegExp(`\\b${locale}\\s*:`).test(dictSource), `${locale} dictionary missing`);
 assert(pageSource.includes("SUPPORTED_EXPERT_LOCALES.map"), "static params must derive from supported expert locales");
-assert(seoSource.includes('"experts/sergey-anatska": ["ru", "pl", "en", "be"]'), "route locale matrix missing expert route");
+assert(seoSource.includes('"experts/sergey-anatska": SUPPORTED_EXPERT_LOCALES'), "route locale matrix missing expert route");
 assert(sitemapSource.includes('"/experts/sergey-anatska"'), "sitemap missing expert page");
 assert(expertSource.includes('ru: "Анацко Сергей"'), "ru name mismatch");
 assert(expertSource.includes('pl: "Sergey Anatska"'), "pl name mismatch");

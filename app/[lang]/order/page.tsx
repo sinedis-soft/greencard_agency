@@ -19,6 +19,7 @@ export async function generateMetadata({ params }: { params: Promise<{ lang: str
   const description = home.form.desc;
 
   return {
+    robots: { index: false, follow: true },
     alternates: pageAlternates(lang, "/order"),
     title: `${title} | ${seo.home.title}`,
     description,
