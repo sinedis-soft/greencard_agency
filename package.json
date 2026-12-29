@@ -13,6 +13,7 @@
     "indexnow:preview": "node scripts/indexnow.mjs --preview",
     "indexnow:submit": "node scripts/indexnow.mjs --submit",
     "test:indexnow": "node --test scripts/test-indexnow.mjs",
+    "test:deploy": "node --test scripts/test-deploy.mjs",
     "check:bing-indexing": "node scripts/check-bing-indexing.mjs",
     "check:sitemaps": "node scripts/check-sitemaps.mjs",
     "check:route-sitemap": "node scripts/check-route-sitemap-coverage.mjs",

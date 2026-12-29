@@ -7,6 +7,7 @@ import { parseSitemap, pageMetadata, fingerprint, SITE } from "./indexnow.mjs";
 
 const root = process.cwd();
 assert(existsSync(".next/BUILD_ID"), "Run npm run build first");
+const buildId = readFileSync(".next/BUILD_ID", "utf8").trim();
 const port = Number(process.env.BING_CHECK_PORT ?? 3197);
 const base = "http://127.0.0.1:" + port;
 const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(port)], {
@@ -30,6 +31,9 @@ async function waitReady() {
 
 try {
   await waitReady();
+  const probe = await checkFetch("/en?deploy_probe=local-check");
+  assert.equal(probe.status, 200);
+  assert((await probe.text()).includes(buildId), "Deployment health check must detect the current build ID from public HTML");
   const sitemap = await checkFetch("/sitemap.xml");
   assert.equal(sitemap.status, 200);
   const indexXml = await sitemap.text();

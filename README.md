@@ -268,7 +268,8 @@ changes). Do not set dates to the time of every build.
 
 IndexNow uses the official [IndexNow protocol](https://www.indexnow.org/documentation).
 The ownership key is generated on the production server, not committed to Git.
-From the site's existing deployment directory, after merging this change:
+For an existing PM2 deployment, prefer the automated script described below.
+For manual deployment, run from the site's existing directory after merging this change:
 
 ```bash
 npm ci
@@ -286,15 +287,47 @@ state directory outside any clean/recreated release directory (or use a persiste
 symlink to it). Do not commit the generated key, text file or state. A preview
 performs production GET requests only and does not send anything to a search engine.
 
-### Subsequent deployments
+### Automated PM2 deployment
 
-Add `npm run indexnow:submit` to the **existing deployment procedure after the
-new build is reachable at the public HTTPS address**. Alternatively, schedule
-that command using the server's task scheduler (for example, once a day after
-deployments). The deployment process, PM2 configuration and production server
-are not controlled by this repository, so the operator must configure this
-one-time hook or schedule. Do not send notifications from `npm run build` or
-from development/preview environments.
+After merging this change, update the existing production checkout to obtain
+`deploy.sh`. Run the script as the same system user who owns the existing PM2
+application. Git, npm, PM2, curl and flock must be available on PATH.
+
+```bash
+git pull --ff-only origin main
+pm2 list
+./deploy.sh greencard-agency
+```
+
+Replace the example `greencard-agency` with the exact name from `pm2 list`.
+For subsequent updates, the single `./deploy.sh` command with that name is sufficient. The script runs from the directory in which it
+is stored, requires a clean tracked `main` checkout (except the generated
+`next-env.d.ts`), pulls only fast-forward changes, prepares the ownership file,
+installs dependencies (including development dependencies required for the
+build), builds the website and restarts the named PM2 application. It verifies
+the new Next.js build ID in the HTML returned by
+`https://greencard.agency/en` plus an HTTP 200 sitemap response before calling
+IndexNow. Build-ID detection is tested against the current Next.js version;
+recheck it on framework upgrades.
+
+This is an in-place deployment for the existing PM2 setup, not an atomic
+zero-downtime release or a rollback mechanism. A failed build never triggers
+the restart or IndexNow, but installing/building in the active checkout can
+temporarily affect the currently running site. If IndexNow fails after a
+successful restart, the website remains deployed; retry the submission after
+the issue is resolved. No PM2 or Nginx configuration is changed by the script.
+
+Optionally schedule a daily retry as the same system user. Replace the example
+path with the actual production checkout and ensure the scheduler's PATH can
+find Node and npm (especially if installed with a version manager):
+
+```cron
+0 3 * * * cd /path/to/greencard_agency && flock -n .indexnow/deploy.lock npm run indexnow:submit >> "$HOME/indexnow.log" 2>&1
+```
+
+The scheduler uses the same deployment lock to avoid running during a rebuild.
+Keep `.indexnow/` between deployments. Never submit from development/preview
+environments or from a build hook before publication.
 
 The command verifies the live ownership file, reads both live sitemap sections,
 validates that all listed pages are HTTP 200, self-canonical and indexable, and
@@ -320,6 +353,7 @@ npm run lint
 npx tsc --noEmit
 npm run build
 npm run test:indexnow
+npm run test:deploy
 npm run check:bing-indexing
 ```
 
