@@ -52,8 +52,6 @@ export type SitemapRoute = (typeof SITEMAP_ALL_ROUTES)[number];
 type SitemapEntry = {
   url: string;
   lastModified?: string;
-  changeFrequency: "weekly" | "monthly";
-  priority: string;
   alternates: Record<string, string>;
 };
 
@@ -66,30 +64,10 @@ function escapeXml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
-function routeChangeFrequency(
-  route: SitemapRoute,
-): SitemapEntry["changeFrequency"] {
-  return route === "" ? "weekly" : "monthly";
-}
-
-function routePriority(route: SitemapRoute): SitemapEntry["priority"] {
-  if (route === "") {
-    return "1.0";
-  }
-
-  if (route.startsWith("/route/")) {
-    return "0.9";
-  }
-
-  return "0.3";
-}
-
 function createSitemapEntry(route: SitemapRoute): SitemapEntry[] {
   return routeLocales(route).map((lang) => ({
     url: toAbsolute(localePath(lang, route)),
     lastModified: routeLastModified(route, lang) || undefined,
-    changeFrequency: routeChangeFrequency(route),
-    priority: routePriority(route),
     alternates: buildHreflangAlternates(route),
   }));
 }
@@ -100,8 +78,6 @@ export function buildSitemapMetadata(
   return routes.flatMap(createSitemapEntry).map((entry) => ({
     url: entry.url,
     ...(entry.lastModified ? { lastModified: entry.lastModified } : {}),
-    changeFrequency: entry.changeFrequency,
-    priority: Number(entry.priority),
     alternates: {
       languages: entry.alternates,
     },
@@ -122,7 +98,7 @@ export function buildUrlSitemapXml(routes: readonly SitemapRoute[]): string {
       const lastModified = entry.lastModified
         ? `\n    <lastmod>${entry.lastModified}</lastmod>`
         : "";
-      return `  <url>\n    <loc>${escapeXml(entry.url)}</loc>${lastModified}\n    <changefreq>${entry.changeFrequency}</changefreq>\n    <priority>${entry.priority}</priority>\n${alternates}\n  </url>`;
+      return `  <url>\n    <loc>${escapeXml(entry.url)}</loc>${lastModified}\n${alternates}\n  </url>`;
     })
     .join("\n\n");
 

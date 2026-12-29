@@ -18,6 +18,7 @@ import { getUaeBulgariaOcDictionary } from "@/app/dictionaries/seo-landings/uaeB
 import { getUaeGreeceOcDictionary } from "@/app/dictionaries/seo-landings/uaeGreeceOc";
 import { getAlbaniaBulgariaOcDictionary } from "@/app/dictionaries/seo-landings/albaniaBulgariaOc";
 import { getAlgeriaFranceOcDictionary } from "@/app/dictionaries/seo-landings/algeriaFranceOc";
+import { getEuropolisDictionary } from "@/app/dictionaries/seo-landings/europolis";
 import { isRouteLocaleIndexable } from "@/app/seo";
 import { hasRouteCatalog } from "@/app/routeRegistry";
 import { BusinessHoursBanner } from "@/app/components/BusinessHoursBanner";
@@ -39,7 +40,21 @@ export default function Home({ lang }: { lang: Lang }) {
   const guide = t.insuranceGuide;
   const routesNavigation = getRoutesDictionary(lang);
 
+  const europolis = isRouteLocaleIndexable(lang, "/europolis")
+    ? getEuropolisDictionary(lang)
+    : null;
+  const seoCardsTitle = europolis?.carousel.title ?? routesNavigation.title;
+
   const seoCards = [
+    europolis
+      ? {
+          href: `/${lang}/europolis`,
+          title: europolis.carousel.cardTitle,
+          text: europolis.carousel.cardText,
+          cta: europolis.carousel.cta,
+        }
+      : null,
+
     isRouteLocaleIndexable(lang, "/route/belarus/poland")
       ? {
           href: `/${lang}/route/belarus/poland`,
@@ -556,14 +571,14 @@ export default function Home({ lang }: { lang: Lang }) {
             <div className="section__hd">
               <div>
                 <h2 className="section__title">
-                  {keepShortWords(landing.carousel.title)}
+                  {keepShortWords(seoCardsTitle)}
                 </h2>
               </div>
             </div>
 
             <div
               className="seo-carousel"
-              aria-label={landing.carousel.title}
+              aria-label={seoCardsTitle}
             >
               {seoCards.map((card) => (
                 <a
@@ -571,10 +586,6 @@ export default function Home({ lang }: { lang: Lang }) {
                   href={card.href}
                   key={card.href}
                 >
-                  <span className="seo-mini-card__eyebrow">
-                    Route guide
-                  </span>
-
                   <h3>{keepShortWords(card.title)}</h3>
                   <p>{card.text}</p>
 

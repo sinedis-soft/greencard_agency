@@ -7,22 +7,10 @@ import { usePathname } from "next/navigation";
 import { useMemo, useState } from "react";
 import { headerDictionary, LOCALES, LOCALE_META, Lang } from "@/app/dictionaries/header";
 import { keepTypography } from "@/app/utils/typography";
+import { languageMenuRoute } from "@/app/lib/languageNavigation";
 
 function withLang(lang: Lang, path: string) {
   return `/${lang}${path}`;
-}
-
-function switchLangPath(pathname: string | null, currentLang: Lang, targetLang: Lang) {
-  if (!pathname) return withLang(targetLang, "/");
-
-  const currentPrefix = `/${currentLang}`;
-
-  if (pathname === currentPrefix) return `/${targetLang}`;
-  if (pathname.startsWith(`${currentPrefix}/`)) {
-    return `/${targetLang}${pathname.slice(currentPrefix.length)}`;
-  }
-
-  return withLang(targetLang, "/");
 }
 
 type Active = "main" | "about" | "contacts";
@@ -37,7 +25,11 @@ function detectActiveFromPath(pathname: string | null, lang: Lang): Active {
   return "main";
 }
 
-export default function Header({ lang, active }: { lang: Lang; active?: Active }) {
+export default function Header({ lang, active, navigationRoutes }: {
+  lang: Lang;
+  active?: Active;
+  navigationRoutes: Record<string, readonly Lang[]>;
+}) {
   const t = headerDictionary[lang];
   const pathname = usePathname();
   const toggleId = "nav-toggle";
@@ -52,14 +44,16 @@ export default function Header({ lang, active }: { lang: Lang; active?: Active }
     { id: "contacts", label: t.nav.contacts, href: "/contacts" },
   ] as const;
 
+  const menuRoute = languageMenuRoute(pathname, lang, navigationRoutes);
+  const availableLocales = navigationRoutes[menuRoute] ?? LOCALES;
   const groupedLocales = useMemo(() => {
-    return LOCALES.reduce<Record<string, Lang[]>>((acc, locale) => {
+    return LOCALES.filter((locale) => availableLocales.includes(locale)).reduce<Record<string, Lang[]>>((acc, locale) => {
       const region = LOCALE_META[locale].region;
       if (!acc[region]) acc[region] = [];
       acc[region].push(locale);
       return acc;
     }, {});
-  }, []);
+  }, [availableLocales]);
 
 
   const hasRouteOrderForm = pathname === withLang(lang, "/route/belarus/poland");
@@ -186,7 +180,9 @@ export default function Header({ lang, active }: { lang: Lang; active?: Active }
                   {locales.map((l) => (
                     <Link
                       key={l}
-                      href={switchLangPath(pathname, lang, l)}
+                      href={withLang(l, menuRoute)}
+                      hrefLang={l}
+                      lang={l}
                       className={`pill ${l === lang ? "pill--active" : ""}`}
                       onClick={() => setLanguageModalOpen(false)}
                     >

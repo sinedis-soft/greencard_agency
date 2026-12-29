@@ -1,5 +1,5 @@
 import { LOCALES, type Lang } from "@/app/dictionaries/header";
-import type { ExpertId } from "@/app/experts/experts";
+import { SUPPORTED_EXPERT_LOCALES, type ExpertId } from "@/app/experts/experts";
 import { ROUTE_CATALOG_LOCALES, routeDefinitionByPath } from "@/app/routeRegistry";
 
 export const SITE_URL = "https://greencard.agency";
@@ -27,14 +27,19 @@ type RouteMeta = {
 
 export const ROUTE_LOCALES = {
   europolis: ["ru", "en", "ka", "uk", "uz", "kk", "hy", "ar"],
-  "experts/sergey-anatska": ["ru", "en", "ka", "uk", "uz", "kk", "hy", "ar"],
+  "experts/sergey-anatska": SUPPORTED_EXPERT_LOCALES,
 } as const satisfies Record<string, readonly Lang[]>;
 
 const TARIFF_PAGES_LAST_MODIFIED = "2026-11-18";
 
 export const ROUTE_META = {
   "": {
-    lastModified: TARIFF_PAGES_LAST_MODIFIED,
+    // All home pages received the localized application CTA on 2026-11-24.
+    lastModified: "2026-11-24",
+    // EURO-POLIS was added to the relevant home pages in this change.
+    lastModifiedByLocale: Object.fromEntries(
+      ROUTE_LOCALES.europolis.map((lang) => [lang, "2026-12-29"]),
+    ),
   },
   "/about": { lastModified: "2026-10-18" },
   "/contacts": { lastModified: "2026-06-12" },
@@ -73,13 +78,13 @@ export const ROUTE_META = {
       reviewedAt: "2026-07-17",
     },
     pageType: "insurance-route", },
-  "/route/georgia/romania": { lastModified: TARIFF_PAGES_LAST_MODIFIED, review: {
+  "/route/georgia/romania": { lastModified: TARIFF_PAGES_LAST_MODIFIED, lastModifiedByLocale: { ka: "2026-11-20" }, review: {
       authorId: "sergey-anatska",
       reviewerId: "sergey-anatska",
       reviewedAt: "2026-07-17",
     },
     pageType: "insurance-route", },
-  "/route/georgia/bulgaria": { lastModified: TARIFF_PAGES_LAST_MODIFIED, review: {
+  "/route/georgia/bulgaria": { lastModified: TARIFF_PAGES_LAST_MODIFIED, lastModifiedByLocale: { ka: "2026-11-20" }, review: {
       authorId: "sergey-anatska",
       reviewerId: "sergey-anatska",
       reviewedAt: "2026-07-17",
@@ -105,6 +110,7 @@ export const ROUTE_META = {
   },
   "/route/georgia/greece": {
     lastModified: TARIFF_PAGES_LAST_MODIFIED,
+    lastModifiedByLocale: { ka: "2026-11-20" },
     review: {
       authorId: "sergey-anatska",
       reviewerId: "sergey-anatska",
@@ -168,7 +174,7 @@ function routeLocaleKey(route: string): keyof typeof ROUTE_LOCALES | undefined {
 export function routeLastModified(route: AppRoute, lang?: Lang): string {
   const metadata = ROUTE_META[route] as RouteMeta;
 
-  return (lang && metadata.lastModifiedByLocale?.[lang]) ?? metadata.lastModified ?? "";
+  return (lang ? metadata.lastModifiedByLocale?.[lang] : undefined) ?? metadata.lastModified ?? "";
 }
 
 export function routeContentReview(route: AppRoute): InsuranceContentReview | undefined {
@@ -202,6 +208,13 @@ export function routeLocales(route: string = ""): Lang[] {
   }
 
   return [...LOCALES];
+}
+
+/** Used by the client language menu without bundling the server route dictionaries. */
+export function languageNavigationRoutes(): Record<string, readonly Lang[]> {
+  return Object.fromEntries(
+    [...ROUTES, "/order", "/partner"].map((route) => [route, routeLocales(route)]),
+  );
 }
 
 export function isRouteLocaleIndexable(lang: Lang, route: string = ""): boolean {

@@ -256,3 +256,77 @@ Verify in GA4 DebugView with test data only:
 3. Completing the first step emits `lead_step_1_complete` without names, email, phone, passport, address, VIN, plate, or uploaded-document data.
 4. A successful API response `{ ok: true }` emits exactly one `generate_lead`, including when `partialSuccess` is `true`.
 5. A failed submission emits `lead_submit_error` with only safe status/type fields and no full API response text.
+
+## Bing indexing and IndexNow
+
+The XML sitemap lists only public canonical pages, including only genuinely
+published translations. Update the appropriate content date in `app/seo.ts`
+when a page changes materially (use `lastModifiedByLocale` for translation-only
+changes). Do not set dates to the time of every build.
+
+### First deployment
+
+IndexNow uses the official [IndexNow protocol](https://www.indexnow.org/documentation).
+The ownership key is generated on the production server, not committed to Git.
+From the site's existing deployment directory, after merging this change:
+
+```bash
+npm ci
+npm run indexnow:setup
+npm run build
+# Restart the existing production process (e.g. the configured PM2 application).
+# Wait until https://greencard.agency serves the new build.
+npm run indexnow:preview
+npm run indexnow:submit
+```
+
+Setup is idempotent and creates a root-level ownership text file in `public/`
+plus local state in `.indexnow/`. Preserve both across deployments; keep the
+state directory outside any clean/recreated release directory (or use a persistent
+symlink to it). Do not commit the generated key, text file or state. A preview
+performs production GET requests only and does not send anything to a search engine.
+
+### Subsequent deployments
+
+Add `npm run indexnow:submit` to the **existing deployment procedure after the
+new build is reachable at the public HTTPS address**. Alternatively, schedule
+that command using the server's task scheduler (for example, once a day after
+deployments). The deployment process, PM2 configuration and production server
+are not controlled by this repository, so the operator must configure this
+one-time hook or schedule. Do not send notifications from `npm run build` or
+from development/preview environments.
+
+The command verifies the live ownership file, reads both live sitemap sections,
+validates that all listed pages are HTTP 200, self-canonical and indexable, and
+compares hashes of meaningful rendered content, metadata, structured data and
+lastmod. It excludes form-only pages, administrative/API paths, private or
+noindex pages and URL parameters. It includes known retired URLs and previously
+submitted URLs that disappear from the sitemap only after confirming a permanent
+removal or redirect. The first run submits the current sitemap and known retired
+URLs; later runs submit only added, changed or newly retired URLs.
+
+Only HTTP 200 and 202 responses from IndexNow advance the persisted submission
+state. HTTP 202 is acceptance pending key validation, not confirmation of indexing.
+Other responses stop the process without marking the rejected batch as sent.
+On rate limits, wait before retrying. Do not delete the persisted state to force
+repeat submissions. Concurrent executions are prevented by a local lock; if a
+process is killed and a stale `.indexnow/lock` remains, remove that lock only
+after confirming no submission process is running.
+
+### Verification
+
+```bash
+npm run lint
+npx tsc --noEmit
+npm run build
+npm run test:indexnow
+npm run check:bing-indexing
+```
+
+The last command checks a local production build: sitemap addresses, canonicals,
+reciprocal language links, visible content, actual HTTP removal responses,
+localized EURO-POLIS links, and the exclusion of order and partner forms.
+The IndexNow tests mock the notification endpoint; local tests never submit
+URLs to Bing. After deploying, inspect IndexNow statistics and crawling/indexing
+status in Bing Webmaster Tools. Receiving an IndexNow notification does not
+guarantee indexing or ranking.

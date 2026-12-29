@@ -1,12 +1,11 @@
 import Header from "@/app/components/Header";
 import Footer from "@/app/components/Footer";
 import CookieConsent from "@/app/components/CookieConsent";
-import LanguagePreferenceGate from "@/app/components/LanguagePreferenceGate";
 import BitrixSiteButton from "@/app/components/BitrixSiteButton";
 import GoogleAnalyticsTag from "@/app/components/GoogleAnalyticsTag";
 import type { Metadata } from "next";
 import { LOCALES, type Lang } from "@/app/dictionaries/header";
-import { SITE_URL, pageAlternates, pageSocialMetadata } from "@/app/seo";
+import { SITE_URL, pageAlternates, pageSocialMetadata, languageNavigationRoutes } from "@/app/seo";
 import { getSeoDictionary } from "@/app/dictionaries/seo";
 import {
   InsuranceAgencyJsonLd,
@@ -54,12 +53,11 @@ export default async function LangLayout({
         <OrganizationJsonLd lang={lang} />
         <InsuranceAgencyJsonLd lang={lang} />
         <WebSiteJsonLd lang={lang} />
-        <Header lang={lang} />
+        <Header lang={lang} navigationRoutes={languageNavigationRoutes()} />
         {children}
         <Footer lang={lang} />
         <CookieConsent lang={lang} />
         <GoogleAnalyticsTag />
-        <LanguagePreferenceGate />
         <BitrixSiteButton />
       </body>
     </html>
