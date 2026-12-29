@@ -14,8 +14,9 @@ import type { MetadataRoute } from "next";
 
 const SITEMAP_CONTENT_TYPE = "application/xml; charset=utf-8";
 
-const SITEMAP_CACHE_CONTROL =
-  "public, max-age=0, s-maxage=3600, stale-while-revalidate=86400";
+// Revalidate sitemap responses after publication; a shared cache must not
+// serve an old URL inventory while IndexNow is detecting changes.
+const SITEMAP_CACHE_CONTROL = "public, max-age=0, s-maxage=0, must-revalidate";
 
 
 const SITEMAP_MAIN_ROUTES = [

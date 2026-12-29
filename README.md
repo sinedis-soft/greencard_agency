@@ -329,22 +329,29 @@ The scheduler uses the same deployment lock to avoid running during a rebuild.
 Keep `.indexnow/` between deployments. Never submit from development/preview
 environments or from a build hook before publication.
 
-The command verifies the live ownership file, reads both live sitemap sections,
-validates that all listed pages are HTTP 200, self-canonical and indexable, and
+The command verifies the live ownership file, reads both live sitemap sections
+with cache-busting GET requests, validates that all listed pages are HTTP 200,
+self-canonical, indexable and belong to the local production build ID, and
 compares hashes of meaningful rendered content, metadata, structured data and
 lastmod. It excludes form-only pages, administrative/API paths, private or
-noindex pages and URL parameters. It includes known retired URLs and previously
+noindex pages and URL parameters. It includes newly retired URLs and previously
 submitted URLs that disappear from the sitemap only after confirming a permanent
-removal or redirect. The first run submits the current sitemap and known retired
-URLs; later runs submit only added, changed or newly retired URLs.
+removal or redirect. The first run of this site-wide indexing rollout submits
+the 130 live pages and 46 addresses retired by this change; older historical
+removals stay in the regression list, not the notification queue. Later runs
+submit only added, changed or newly retired URLs. For a newly retired public
+address that was never in the sitemap, add it to both the retirement regression
+list and the IndexNow-specific list.
 
 Only HTTP 200 and 202 responses from IndexNow advance the persisted submission
 state. HTTP 202 is acceptance pending key validation, not confirmation of indexing.
 Other responses stop the process without marking the rejected batch as sent.
-On rate limits, wait before retrying. Do not delete the persisted state to force
-repeat submissions. Concurrent executions are prevented by a local lock; if a
-process is killed and a stale `.indexnow/lock` remains, remove that lock only
-after confirming no submission process is running.
+Transient GET failures have bounded retries; POST requests are not repeated
+automatically (a lost response may have been accepted). On rate limits, respect
+Retry-After before retrying. Do not delete persisted state to force repeat
+submissions. Concurrent runs use a Linux flock on `.indexnow/indexnow.lock`;
+the operating system releases it even when a process is killed. Do not remove
+the lock file during an active run.
 
 ### Verification
 

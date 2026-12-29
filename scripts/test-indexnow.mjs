@@ -87,3 +87,41 @@ test("snapshot validates deployment, deduplicates unchanged pages and rechecks r
   await assert.rejects(collectSnapshot({}, [removed], send), /Removed URL still available/);
   await assert.rejects(collectSnapshot({}, [url], send), /Retired URL returned to the sitemap/);
 });
+
+test("verification GETs use transient retries but POSTs and long rate limits do not", async () => {
+  const { request, verificationRequest } = await import("./indexnow.mjs");
+  const delays = [];
+  let attempts = 0;
+  const response = await request(url, {}, async () => {
+    attempts++;
+    if (attempts === 1) throw new TypeError("network disconnected");
+    if (attempts === 2) return new Response(null, { status: 503, headers: { "retry-after": "2" } });
+    return new Response("success");
+  }, async (ms) => delays.push(ms));
+  assert.equal(response.status, 200);
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [500, 2000]);
+  for (const [options, code, headers] of [
+    [{ method: "POST" }, 503, {}],
+    [{}, 429, { "retry-after": "60" }],
+    [{}, 404, {}],
+  ]) {
+    let calls = 0;
+    const r = await request(url, options, async () => {
+      calls++;
+      return new Response(null, { status: code, headers });
+    }, () => assert.fail("Must not retry"));
+    assert.equal(r.status, code);
+    assert.equal(calls, 1);
+  }
+  const probeUrls = [];
+  for (let i = 0; i < 2; i++) await verificationRequest(url, async (probe) => {
+    probeUrls.push(probe);
+    const parsed = new URL(probe);
+    assert.equal(parsed.origin + parsed.pathname, url);
+    assert.match(parsed.searchParams.get("_indexnow_probe"), /^[0-9a-f]{24}$/);
+  });
+  assert.notEqual(probeUrls[0], probeUrls[1]);
+  assert.throws(() => verificationRequest("https://example.com/en"));
+  assert.throws(() => parseSitemap(xml(entry(SITE + "/en/../ru"))));
+});

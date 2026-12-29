@@ -96,7 +96,7 @@ done
 
 printf '\n=== Submitting changed URLs to IndexNow ===\n'
 if ! npm run indexnow:submit; then
-  fail "Website is deployed, but IndexNow submission failed. Retry with npm run indexnow:submit; no rollback was attempted."
+  fail "Website is deployed, but IndexNow submission failed. Retry with flock -n .indexnow/deploy.lock npm run indexnow:submit; no rollback was attempted."
 fi
 
 printf '\n=== Deployment and IndexNow completed ===\n'

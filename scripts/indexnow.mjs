@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,9 +10,12 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const STATE_DIR = join(ROOT, ".indexnow");
 const KEY_PATH = join(STATE_DIR, "key");
 const STATE_PATH = join(STATE_DIR, "submitted.json");
-const LOCK_PATH = join(STATE_DIR, "lock");
+const LOCK_PATH = join(STATE_DIR, "indexnow.lock");
 const SITEMAP_PATHS = ["/sitemap-main.xml", "/sitemap-routes.xml"];
-const RETIRED_PATHS = join(ROOT, "scripts", "retired-route-urls.json");
+// Only newly retired addresses from this rollout; historical removals remain
+// in the regression list, not in the notification queue. Future removals of
+// submitted sitemap addresses are discovered from saved state.
+const RETIRED_PATHS = join(ROOT, "scripts", "indexnow-retired-routes.json");
 const KEY_PATTERN = /^indexnow-[0-9a-f]{48}$/;
 const REMOVED = "removed";
 
@@ -44,7 +48,9 @@ export function parseSitemap(xml) {
         new Date(lastmod).toISOString().slice(0, 10) !== lastmod) {
       throw new Error("Invalid or missing lastmod");
     }
-    return { url: publicUrl(loc), lastmod };
+    const url = publicUrl(loc);
+    if (url !== loc) throw new Error("Non-canonical sitemap location");
+    return { url, lastmod };
   });
   if (!entries.length || entries.length !== (xml.match(/<url>/g) ?? []).length) {
     throw new Error("Empty or malformed URL sitemap");
@@ -97,12 +103,54 @@ export function changes(previous, current) {
   return Object.keys(current).filter((url) => previous[url] !== current[url]).sort();
 }
 
-async function request(url, options = {}) {
-  return fetch(url, {
-    redirect: "manual", signal: AbortSignal.timeout(20_000),
-    ...options,
-    headers: { "Cache-Control": "no-cache", ...options.headers },
-  });
+function retryAfterSeconds(headers) {
+  const value = headers.get("retry-after");
+  if (value === null) return null;
+  if (/^\d+$/.test(value)) return Number(value);
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? Math.max(0, Math.ceil((timestamp - Date.now()) / 1000)) : null;
+}
+
+// Retry transient GET failures only. Never automatically repeat a POST whose
+// response may have been lost: retain its pending state for the next run.
+export async function request(url, options = {}, fetchImpl = fetch, delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  const isGet = !options.method || options.method === "GET";
+  const attempts = isGet ? 3 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        redirect: "manual", signal: AbortSignal.timeout(20_000),
+        ...options,
+        headers: { "Cache-Control": "no-cache", ...options.headers },
+      });
+    } catch (error) {
+      if (attempt + 1 === attempts) throw error;
+      await delay(500 * (attempt + 1));
+      continue;
+    }
+    const retryAfter = retryAfterSeconds(response.headers);
+    if (attempt + 1 === attempts || ![408, 429, 500, 502, 503, 504].includes(response.status) ||
+        (retryAfter !== null && retryAfter > 10)) return response;
+    await response.body?.cancel();
+    await delay(Math.max(500 * (attempt + 1), (retryAfter ?? 0) * 1000));
+  }
+  throw new Error("Unreachable HTTP request state");
+}
+
+async function currentBuildId() {
+  const id = (await readFile(join(ROOT, ".next", "BUILD_ID"), "utf8")).trim();
+  if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("Invalid local production build ID");
+  return id;
+}
+
+// Add a fresh query value to verification GETs, never to submitted URLs.
+// This avoids stale proxy/CDN responses even when no-cache is ignored.
+export function verificationRequest(url, send = request) {
+  const probe = new URL(url);
+  if (probe.origin !== SITE || probe.search || probe.hash) throw new Error("Unexpected verification URL");
+  probe.searchParams.set("_indexnow_probe", randomBytes(12).toString("hex"));
+  return send(probe.href);
 }
 
 async function readKey() {
@@ -118,20 +166,26 @@ async function setup() {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     key = "indexnow-" + randomBytes(24).toString("hex");
-    await writeFile(KEY_PATH, key + "\n", { mode: 0o600, flag: "wx" });
+    // Commit a complete key atomically; an interrupted write must not leave
+    // a truncated persistent key. The OS lock serializes setup.
+    await writeFile(KEY_PATH + ".tmp", key + "\n", { mode: 0o600 });
+    await rename(KEY_PATH + ".tmp", KEY_PATH);
   }
-  await writeFile(join(ROOT, "public", key + ".txt"), key + "\n");
+  const proofPath = join(ROOT, "public", key + ".txt");
+  const temporary = join(ROOT, "public", key + ".pending.txt");
+  await writeFile(temporary, key, { mode: 0o644 });
+  await rename(temporary, proofPath);
   console.log("IndexNow ownership file prepared. Keep .indexnow/ and public/indexnow-*.txt across deployments.");
 }
 
 async function readState() {
   try {
     const state = JSON.parse(await readFile(STATE_PATH, "utf8"));
-    if (!state || state.version !== 1 || !state.urls || Array.isArray(state.urls)) {
+    if (!state || state.version !== 1 || !state.urls || typeof state.urls !== "object" || Array.isArray(state.urls)) {
       throw new Error("Invalid IndexNow state");
     }
     for (const [url, value] of Object.entries(state.urls)) {
-      if (publicUrl(url) !== url || (value !== REMOVED && !/^[0-9a-f]{64}$/.test(value))) {
+      if (publicUrl(url) !== url || typeof value !== "string" || (value !== REMOVED && !/^[0-9a-f]{64}$/.test(value))) {
         throw new Error("Invalid IndexNow state entry");
       }
     }
@@ -146,7 +200,7 @@ async function mapLimited(items, fn, size = 6) {
   for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(fn));
 }
 
-export async function collectSnapshot(previous, retiredPaths, send = request) {
+export async function collectSnapshot(previous, retiredPaths, send = request, expectedBuildId) {
   const index = await send(SITE + "/sitemap.xml");
   if (index.status !== 200) throw new Error(`Sitemap index HTTP ${index.status}`);
   const rootXml = await index.text();
@@ -168,7 +222,11 @@ export async function collectSnapshot(previous, retiredPaths, send = request) {
     if (response.status !== 200 || !response.headers.get("content-type")?.includes("text/html")) {
       throw new Error(`${entry.url}: expected HTML 200, got ${response.status}`);
     }
-    current[entry.url] = fingerprint(entry, await response.text(), response.headers);
+    const html = await response.text();
+    if (expectedBuildId && !html.includes(expectedBuildId)) {
+      throw new Error(`Public page does not match the deployed build: ${entry.url}`);
+    }
+    current[entry.url] = fingerprint(entry, html, response.headers);
   });
   const retired = retiredPaths.map(publicUrl);
   const removed = new Set([...retired, ...Object.keys(previous).filter((url) => !live.has(url))]);
@@ -189,7 +247,7 @@ export async function collectSnapshot(previous, retiredPaths, send = request) {
 }
 
 export async function submitBatch(key, urlList, send = request) {
-  if (!KEY_PATTERN.test(key) || !urlList.length || urlList.length > 10_000 ||
+  if (!KEY_PATTERN.test(key) || !Array.isArray(urlList) || !urlList.length || urlList.length > 10_000 || new Set(urlList).size !== urlList.length ||
       urlList.some((url) => publicUrl(url) !== url)) throw new Error("Invalid IndexNow batch");
   const response = await send(ENDPOINT, {
     method: "POST",
@@ -198,7 +256,9 @@ export async function submitBatch(key, urlList, send = request) {
   });
   await response.body?.cancel();
   if (![200, 202].includes(response.status)) {
-    throw new Error(`IndexNow HTTP ${response.status}; state not advanced. Retry later after resolving the error.`);
+    const retryAfter = retryAfterSeconds(response.headers);
+    const wait = retryAfter === null ? "" : ` Retry-After: ${retryAfter} seconds.`;
+    throw new Error(`IndexNow HTTP ${response.status}; state not advanced.${wait} Retry later after resolving the error.`);
   }
   return response.status;
 }
@@ -211,18 +271,27 @@ async function saveState(urls) {
 
 async function run(mode) {
   await mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
-  // Prevent overlapping cron/deployment runs. A killed process may need manual lock cleanup.
-  await mkdir(LOCK_PATH);
+  // Linux flock locks the shared open-file description. The child obtains
+  // the lock on fd 3; this process retains it until the file handle closes.
+  // Unlike a mkdir lock, the kernel releases it even after SIGKILL.
+  const lock = await open(LOCK_PATH, "a", 0o600);
   try {
+    const locked = spawnSync("flock", ["-n", "-E", "75", "3"], {
+      stdio: ["ignore", "ignore", "pipe", lock.fd],
+    });
+    if (locked.error) throw new Error("flock is required for IndexNow");
+    if (locked.status === 75) throw new Error("Another IndexNow run holds the lock; retry later");
+    if (locked.status !== 0) throw new Error("Could not acquire the IndexNow lock");
     if (mode === "--setup") return await setup();
     const key = await readKey();
     const proof = await request(SITE + "/" + key + ".txt");
     if (proof.status !== 200 || (await proof.text()).trim() !== key) {
       throw new Error("Ownership file is not published yet; deploy/restart before submission");
     }
+    const buildId = await currentBuildId();
     const previous = await readState();
     const retiredPaths = JSON.parse(await readFile(RETIRED_PATHS, "utf8"));
-    const current = await collectSnapshot(previous, retiredPaths);
+    const current = await collectSnapshot(previous, retiredPaths, verificationRequest, buildId);
     const pending = changes(previous, current);
     console.log(`IndexNow: ${Object.values(current).filter((v) => v !== REMOVED).length} live, ${pending.length} pending URLs`);
     if (mode === "--preview") {
@@ -237,7 +306,7 @@ async function run(mode) {
       console.log(`IndexNow accepted ${batch.length} URLs (HTTP ${status})`);
     }
   } finally {
-    await rm(LOCK_PATH, { recursive: true, force: true });
+    await lock.close();
   }
 }
 
@@ -248,7 +317,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exitCode = 1;
   } else {
     run(mode).catch((error) => {
-      console.error("IndexNow:", error.code === "EEXIST" ? "Another run holds .indexnow/lock (check before removing it)." : error.message);
+      console.error("IndexNow:", error.message);
       process.exitCode = 1;
     });
   }

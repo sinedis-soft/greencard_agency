@@ -36,13 +36,15 @@ try {
   assert((await probe.text()).includes(buildId), "Deployment health check must detect the current build ID from public HTML");
   const sitemap = await checkFetch("/sitemap.xml");
   assert.equal(sitemap.status, 200);
+  assert.match(sitemap.headers.get("cache-control") ?? "", /s-maxage=0/);
   const indexXml = await sitemap.text();
   assert(indexXml.includes(SITE + "/sitemap-main.xml") && indexXml.includes(SITE + "/sitemap-routes.xml"));
   const entries = [];
   const sitemapAlternates = new Map();
   for (const path of ["/sitemap-main.xml", "/sitemap-routes.xml"]) {
-    const response = await checkFetch(path);
+    const response = await checkFetch(path + "?_indexnow_probe=local-regression");
     assert.equal(response.status, 200);
+    assert.match(response.headers.get("cache-control") ?? "", /s-maxage=0/);
     const xml = await response.text();
     assert(!/<(?:priority|changefreq)>/.test(xml));
     entries.push(...parseSitemap(xml));
@@ -63,9 +65,10 @@ try {
   for (let i = 0; i < entries.length; i += 6) {
     await Promise.all(entries.slice(i, i + 6).map(async (entry) => {
       const path = new URL(entry.url).pathname;
-      const response = await checkFetch(path);
+      const response = await checkFetch(path + "?_indexnow_probe=local-regression");
       assert.equal(response.status, 200, path);
       const html = await response.text();
+      assert(html.includes(buildId), path + " must match the new production build");
       fingerprint(entry, html, response.headers);
       assert.equal(html.match(/<h1\b/gi)?.length, 1, path + " must have one H1");
       assert(!html.includes("language-first-choice"), path + " must not render forced language overlay");
@@ -102,6 +105,10 @@ try {
   }
   for (const lang of locales) assert.equal(entries.find((e) => e.url === SITE + "/" + lang)?.lastmod, europolisLocales.includes(lang) ? "2026-12-29" : "2026-11-24");
   const retired = JSON.parse(readFileSync("scripts/retired-route-urls.json", "utf8"));
+  const notifyRetired = JSON.parse(readFileSync("scripts/indexnow-retired-routes.json", "utf8"));
+  assert.equal(new Set(notifyRetired).size, notifyRetired.length);
+  assert(notifyRetired.every((path) => retired.includes(path)), "IndexNow removals must be covered by retirement regression checks");
+  assert.equal(notifyRetired.length, 46, "Only addresses retired by this indexing rollout should be explicitly notified");
   for (let i = 0; i < retired.length; i += 6) {
     await Promise.all(retired.slice(i, i + 6).map(async (path) => {
       assert(!urls.has(SITE + path), "Retired URL in sitemap: " + path);
